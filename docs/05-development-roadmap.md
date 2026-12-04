@@ -53,7 +53,7 @@
   self-propelled vehicle» (a minimum of qualified people per kind of work), if the operation asks for them.
 - **A real GPS gateway**: the service account and the endpoint exist, but nothing sends positions yet.
 - `vehicle-position` events once someone consumes them.
-- **`mto-construction`**:
+- **Construction (`mto-production` already consumes the `CONSTRUCTION` teams through `mto.resources.team.*`)**:
   - its position profile `mto-position-chief-construction` (today `CHIEF_CONSTRUCTION` has none, and the
     discrepancy report leaves it out);
   - its assignments reaching `mto-maintenance` as `unavailable` periods, so that nobody works a night of

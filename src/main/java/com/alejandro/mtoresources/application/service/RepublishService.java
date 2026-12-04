@@ -5,7 +5,7 @@ import com.alejandro.mtoresources.application.dto.operation.RepublishResult;
 /**
  * Vuelve a publicar el estado de ahora de personas, equipos, vehiculos e instrumentos, con un {@code operationId}
  * nuevo cada uno: es como arranca un consumidor nuevo ({@code mto-maintenance} ahora,
- * {@code mto-construction} manana) o uno que perdio su cola.
+ * {@code mto-production}) o uno que perdio su cola.
  */
 public interface RepublishService {
 

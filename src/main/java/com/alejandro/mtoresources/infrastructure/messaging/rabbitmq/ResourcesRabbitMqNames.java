@@ -8,7 +8,7 @@ import java.util.Locale;
  * <p>Es un exchange distinto de {@code mto.master-data.exchange} a proposito: aquel es el contrato
  * de los datos maestros de {@code mto-configuration}, y lo que este servicio cuenta de si mismo
  * (personas, equipos, vehiculos) sale por aqui. Solo se declara el exchange: la cola es de quien la
- * consume ({@code mto-maintenance} hoy, {@code mto-notification} y {@code mto-construction} despues),
+ * consume ({@code mto-maintenance}, {@code mto-notification} y {@code mto-production}),
  * que la bindea con lo que le interese ({@code mto.resources.team.*}...).</p>
  *
  * <p>La clave de enrutado y el {@code eventType} son contrato: el consumidor deriva de la clave el

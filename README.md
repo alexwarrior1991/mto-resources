@@ -7,8 +7,8 @@ road vehicles with their characteristics and where each one is; and until when: 
 every person, the documents of every vehicle and the calibration of every instrument, with a daily warning
 of what expires.
 
-It is shared by [`mto-maintenance`](https://github.com/alexwarrior1991/mto-maintenance) (and
-tomorrow `mto-construction`), published through
+It is shared by [`mto-maintenance`](https://github.com/alexwarrior1991/mto-maintenance) and by
+`mto-production` (the construction teams, which it reads from the `team` events), published through
 [`mto-gateway`](https://github.com/alexwarrior1991/mto-gateway) at `/api/resources` and deployed with
 [`mto-platform`](https://github.com/alexwarrior1991/mto-platform). Documentation lives in
 [`docs/`](docs/README.md).
