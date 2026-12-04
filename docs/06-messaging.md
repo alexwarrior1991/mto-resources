@@ -68,7 +68,9 @@ example in the same commit (`MESSAGING_EXAMPLES_WRITE=true` regenerates them).
   event without a queue fails and blocks its aggregate. Locations are not published until someone
   consumes them (then as `vehicle-position`).
 - **Deployment order**: first the consumers, which declare their queues — `mto-maintenance`
-  (`mto.maintenance.resources.queue`, bound to `mto.resources.{person,team,vehicle,instrument}.*`) and
+  (`mto.maintenance.resources.queue`, bound to `mto.resources.{person,team,vehicle,instrument}.*`),
+  `mto-production` (`mto.production.resources.queue`, bound to `mto.resources.team.*`: it keeps only the
+  `CONSTRUCTION` teams) and
   `mto-notification` (`mto.notification.resources.queue`, bound to `mto.resources.#`, which records
   every event in the activity log) — then this service; and `POST /actuator/republish` to load them
   (also after `V8`: the people, vehicles and instruments a consumer has do not carry qualifications,
