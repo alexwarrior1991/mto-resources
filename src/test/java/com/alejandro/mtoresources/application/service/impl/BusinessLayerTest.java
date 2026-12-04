@@ -2199,6 +2199,7 @@ class BusinessLayerTest extends PostgreSQLTestContainer {
         directory.members.put("mto-position-worker", List.of(user(wrong.username().toUpperCase(Locale.ROOT)), user(gone.username()),
                 user(stranger)));
         directory.members.put("mto-position-supervisor", List.of(user(several.username())));
+        directory.members.put("mto-position-chief-construction", List.of(user(chiefConstruction.username())));
 
         PositionDiscrepancyReport report = discrepancies.report();
 
@@ -2210,9 +2211,9 @@ class BusinessLayerTest extends PostgreSQLTestContainer {
         assertEquals("mto-position-team-leader", wrongOne.expectedProfile());
         assertEquals(List.of("mto-position-worker"), wrongOne.profiles());
         assertEquals(List.of(several.username()), usernames(report.severalProfiles(), mine));
-        assertEquals(List.of(without.username()), usernames(report.withoutProfile(), mine), "A chief of construction has no profile yet");
+        assertEquals(List.of(without.username()), usernames(report.withoutProfile(), mine), "A chief of construction with its own profile is no discrepancy");
         assertEquals(Set.of(gone.username(), stranger), Set.copyOf(usernames(report.withoutRecord(), mine)));
-        assertEquals(5, report.usersWithPosition());
+        assertEquals(6, report.usersWithPosition());
 
         directory.failing = true;
         try {

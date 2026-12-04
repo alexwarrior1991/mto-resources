@@ -277,7 +277,7 @@ Permission is not position, and the two can drift apart: a person whose category
 profile of a worker, or with none. `GET /reports/position-discrepancies` reads from Keycloak who holds each
 position profile directly (`mto-position-*`, the realm composites of `mto-platform`) and compares it with
 the category of every active person with a username: a profile that is not the one of their category,
-several, none (`CHIEF_CONSTRUCTION` has no profile yet: without one it is not a discrepancy), and users with
+several, none, and users with
 a position profile and no active record here. It says, it does not fix: a stand-in may hold another
 profile on purpose. It is the only call this service makes, read-only, with the service account
 `mto-resources-svc` (`view-users`, `query-users` and `view-realm` of `realm-management`); Keycloak down,

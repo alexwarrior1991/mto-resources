@@ -25,8 +25,7 @@ import java.util.TreeSet;
  * Lee de Keycloak quien tiene cada perfil de puesto ({@code mto-position-*}, de
  * {@code mto-platform/keycloak/mto-positions-cross-service.json}) y lo compara con la categoria de cada
  * persona activa con usuario, por el usuario sin mayusculas. Primero Keycloak, fuera de la transaccion: si
- * no responde, no se ha leido nada de la base. {@code CHIEF_CONSTRUCTION} aun no tiene perfil: sin ninguno no
- * es discrepancia.
+ * no responde, no se ha leido nada de la base. Cada categoria tiene su perfil.
  */
 @Service
 @RequiredArgsConstructor
@@ -108,6 +107,7 @@ class PositionDiscrepancyServiceImpl implements PositionDiscrepancyService {
         profiles.put(PersonCategory.SUPERVISOR, "mto-position-supervisor");
         profiles.put(PersonCategory.CHIEF_SUPERVISOR, "mto-position-chief-supervisor");
         profiles.put(PersonCategory.CHIEF_MAINTENANCE, "mto-position-chief-maintenance");
+        profiles.put(PersonCategory.CHIEF_CONSTRUCTION, "mto-position-chief-construction");
         profiles.put(PersonCategory.PROJECT_MANAGER, "mto-position-project-manager");
         return Map.copyOf(profiles);
     }

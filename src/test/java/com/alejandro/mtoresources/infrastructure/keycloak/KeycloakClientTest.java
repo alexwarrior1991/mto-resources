@@ -55,10 +55,10 @@ class KeycloakClientTest {
 
     @Test
     void aRoleThatDoesNotExistHasNoMembers() {
-        server.expect(requestTo(ADMIN + "/roles/mto-position-chief-construction/users?first=0&max=100&briefRepresentation=true"))
+        server.expect(requestTo(ADMIN + "/roles/mto-position-not-in-the-realm/users?first=0&max=100&briefRepresentation=true"))
                 .andRespond(withResourceNotFound());
 
-        assertEquals(List.of(), directory.realmRoleMembers("mto-position-chief-construction"));
+        assertEquals(List.of(), directory.realmRoleMembers("mto-position-not-in-the-realm"));
     }
 
     @Test
