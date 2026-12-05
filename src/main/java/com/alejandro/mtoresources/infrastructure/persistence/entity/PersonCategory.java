@@ -20,7 +20,7 @@ public enum PersonCategory {
     CHIEF_SUPERVISOR(4),
     /** Jefe de mantenimiento. */
     CHIEF_MAINTENANCE(5),
-    /** Jefe de construccion, para cuando exista mto-construction. */
+    /** Jefe de construccion, de mto-production. */
     CHIEF_CONSTRUCTION(5),
     /** Jefe de proyecto: de todo. */
     PROJECT_MANAGER(6);

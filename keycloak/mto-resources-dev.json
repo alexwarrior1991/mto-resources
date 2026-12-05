@@ -169,6 +169,25 @@
       ]
     },
     {
+      "username": "construccion.jefe",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Carmen",
+      "lastName": "Construccion",
+      "email": "construccion.jefe@mto.local",
+      "requiredActions": [],
+      "credentials": [
+        {
+          "type": "password",
+          "value": "local",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "mto-position-chief-construction"
+      ]
+    },
+    {
       "username": "proyecto.jefe",
       "enabled": true,
       "emailVerified": true,

@@ -54,7 +54,7 @@ import static org.mockito.Mockito.when;
 
 /**
  * Los ejemplos de {@code docs/messaging/examples} son el contrato tal como lo ven los consumidores:
- * {@code mto-maintenance} los copia como fixtures (y {@code mto-construction} lo hara). Un ejemplo
+ * {@code mto-maintenance} los copia como fixtures (y {@code mto-production} copia los de los equipos). Un ejemplo
  * escrito a mano se desalinea del codigo sin que nadie lo note; este test lo evita construyendo cada
  * mensaje con {@code ResourcesEvents} y la factoria real y comparandolo con el fichero, salvo las dos
  * claves que cambian en cada ejecucion (la fecha y, con ella, la huella), que se comprueban aparte.

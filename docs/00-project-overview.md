@@ -17,12 +17,13 @@
 
 ## Why a service of its own
 
-These are resources **shared** by maintenance today and construction tomorrow (`mto-construction`),
+These are resources **shared** by maintenance and by construction (`mto-production`, which consumes the
+`CONSTRUCTION` teams),
 like the material is shared through `mto-stock`.
 
 | Candidate | Why not |
 |---|---|
-| `mto-maintenance` | `mto-construction` would have to ask a consumer for its teams and vehicles. |
+| `mto-maintenance` | `mto-production` would have to ask a consumer for its teams and vehicles. |
 | `mto-configuration` | It is infrastructure; its channel goes to stock, maintenance and notification, and a location changes every night. |
 | `mto-users` | It has no database (Keycloak is its truth) and rejects groups on purpose. |
 | `mto-field` | It is the gRPC console of one night and keeps no master data. |

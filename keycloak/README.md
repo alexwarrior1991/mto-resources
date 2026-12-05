@@ -72,6 +72,7 @@ Para probarlos, `mto-resources-dev.json` trae un usuario por puesto (contraseña
 | `equipo.supervisor` | `mto-position-supervisor` |
 | `equipo.jefe-supervisores` | `mto-position-chief-supervisor` |
 | `mantenimiento.jefe` | `mto-position-chief-maintenance` |
+| `construccion.jefe` | `mto-position-chief-construction` |
 | `proyecto.jefe` | `mto-position-project-manager` |
 
 El operario y el jefe de equipo están en el grupo `A` de `mto-field` (que lo declara en su parcial,

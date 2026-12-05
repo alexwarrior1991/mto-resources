@@ -24,7 +24,7 @@ import java.util.UUID;
 /**
  * Los eventos que este servicio cuenta de si mismo: su entidad, su nombre y lo que viaja en
  * {@code values}. Es la definicion del contrato con {@code mto-maintenance} (y manana con
- * {@code mto-construction}), y por eso vive en un solo sitio y es publica:
+ * {@code mto-production}), y por eso vive en un solo sitio y es publica:
  * {@code MessagingContractExamplesTest} la usa para comprobar que cada ejemplo versionado en
  * {@code docs/messaging/examples} sigue siendo lo que se publica.
  *

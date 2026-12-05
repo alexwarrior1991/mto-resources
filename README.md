@@ -7,8 +7,8 @@ road vehicles with their characteristics and where each one is; and until when: 
 every person, the documents of every vehicle and the calibration of every instrument, with a daily warning
 of what expires.
 
-It is shared by [`mto-maintenance`](https://github.com/alexwarrior1991/mto-maintenance) (and
-tomorrow `mto-construction`), published through
+It is shared by [`mto-maintenance`](https://github.com/alexwarrior1991/mto-maintenance) and by
+`mto-production` (the construction teams, which it reads from the `team` events), published through
 [`mto-gateway`](https://github.com/alexwarrior1991/mto-gateway) at `/api/resources` and deployed with
 [`mto-platform`](https://github.com/alexwarrior1991/mto-platform). Documentation lives in
 [`docs/`](docs/README.md).
@@ -31,7 +31,8 @@ Development users (password `local`): `recursos.lector` (read), `recursos.gestor
 and locations), `recursos.responsable` (and deactivating), and one per position profile of
 `mto-platform/keycloak/mto-positions-cross-service.json`: `equipo.operario` (worker), `equipo.jefe`
 (team leader), `equipo.supervisor` (supervisor), `equipo.jefe-supervisores` (chief supervisor),
-`mantenimiento.jefe` (chief of maintenance) and `proyecto.jefe` (project manager). The worker and the
+`mantenimiento.jefe` (chief of maintenance), `construccion.jefe` (chief of construction) and
+`proyecto.jefe` (project manager). The worker and the
 team leader are in the group `A` of `mto-field` (named after the team `A` of `mto-maintenance`), so they
 can join that team's shifts there. See [`keycloak/README.md`](keycloak/README.md).
 
