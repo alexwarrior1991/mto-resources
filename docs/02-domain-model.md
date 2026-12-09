@@ -281,4 +281,7 @@ several, none, and users with
 a position profile and no active record here. It says, it does not fix: a stand-in may hold another
 profile on purpose. It is the only call this service makes, read-only, with the service account
 `mto-resources-svc` (`view-users`, `query-users` and `view-realm` of `realm-management`); Keycloak down,
-the account refused or `app.keycloak.admin.enabled=false` is 503 `KCK-503`.
+the account refused or `app.keycloak.admin.enabled=false` is 503 `KCK-503`. So is a reading that does
+not finish within `app.keycloak.admin.report-deadline` (12 s, the token and every page of every profile,
+below the gateway's 15 s) or a profile with more than `app.keycloak.admin.max-pages` pages (50, of 100
+users).

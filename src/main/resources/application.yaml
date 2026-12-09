@@ -24,9 +24,14 @@ spring:
   # (max_connections 100 por defecto), asi que la suma de los pools de todas las instancias tiene que
   # quedar por debajo; la misma variable y el mismo valor que mto-maintenance y mto-stock.
   # app.operations.max-active se elige con el a la vista.
+  # connection-timeout: lo que una peticion espera una conexion libre. Queda por debajo del read-timeout
+  # del gateway (15 s): con el valor por defecto (30 s), una peticion encolada en el pool seguia
+  # esperando, y confirmando, despues de que el gateway hubiera respondido 504. Pasado el plazo es un
+  # 503 APP-503 que el cliente si ve.
   datasource:
     hikari:
       maximum-pool-size: ${DATABASE_POOL_MAX_SIZE:10}
+      connection-timeout: ${DATABASE_POOL_CONNECTION_TIMEOUT:10000}
   # La API es un resource server: no emite tokens ni guarda usuarios, solo valida los que emite
   # Keycloak. El JWK Set se descarga de forma perezosa, con lo que un Keycloak que aun no responde
   # no impide arrancar.
@@ -307,3 +312,18 @@ app:
       base-url: ${KEYCLOAK_AUTH_SERVER_URL:http://auth.mto.local:8082}
       realm: ${KEYCLOAK_REALM:mto}
       client-registration-id: mto-resources-svc
+      # El plazo de toda la lectura de un informe (el token y cada pagina de cada perfil de puesto), por
+      # debajo del read-timeout del gateway (15 s): cada llamada tiene su timeout, pero son varias seguidas.
+      # Cumplido, 503 KCK-503.
+      report-deadline: ${APP_KEYCLOAK_ADMIN_REPORT_DEADLINE:12s}
+      # Tope de paginas (de 100 usuarios) de un perfil de puesto: con mas, 503 KCK-503 y no un bucle.
+      max-pages: ${APP_KEYCLOAK_ADMIN_MAX_PAGES:50}
+    # Los plazos de las dos llamadas a Keycloak que hace Spring Security por su cuenta. El endpoint de
+    # token de la cuenta de servicio no tenia ninguno (un Keycloak que acepta y no contesta colgaba a quien
+    # llamaba); el JWK Set con el que se validan los JWT tenia 30 s + 30 s, el doble de lo que espera el
+    # gateway.
+    http:
+      token-connect-timeout: ${KEYCLOAK_TOKEN_CONNECT_TIMEOUT:2s}
+      token-read-timeout: ${KEYCLOAK_TOKEN_READ_TIMEOUT:5s}
+      jwk-set-connect-timeout: ${KEYCLOAK_JWK_SET_CONNECT_TIMEOUT:2s}
+      jwk-set-read-timeout: ${KEYCLOAK_JWK_SET_READ_TIMEOUT:3s}

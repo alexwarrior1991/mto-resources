@@ -87,5 +87,6 @@ route from the id in the body, like with the other services.
 | `VEH-001` | A fleet rule: putting a vehicle back to work by hand while a repair that immobilises it is open, where a vehicle can be, towing and carrying, a retired vehicle or model, the default vehicle of an active team, an access point that is disabled, on another track, closed to road-rail vehicles, not prepared for a model that needs it or too weak for its weight |
 | `CON-001` | A stale version |
 | `OPS-429` | Too many background operations |
-| `KCK-503` | Keycloak cannot be read for the discrepancy report (down, the service account refused, or `app.keycloak.admin.enabled=false`) |
+| `KCK-503` | Keycloak cannot be read for the discrepancy report (down, the service account refused, `app.keycloak.admin.enabled=false`, the whole reading not finished within `app.keycloak.admin.report-deadline`, 12 s, or a profile with more than `app.keycloak.admin.max-pages` pages) |
+| `APP-503` + `Retry-After` | No database connection was free within `spring.datasource.hikari.connection-timeout` (`DATABASE_POOL_CONNECTION_TIMEOUT`, 10000 ms, below the gateway's 15 s read timeout), or the database does not answer. Transient |
 | `AUTH-401`, `AUTH-403` | Authentication, permission |

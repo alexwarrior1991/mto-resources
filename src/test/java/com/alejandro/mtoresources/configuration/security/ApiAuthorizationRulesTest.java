@@ -14,6 +14,7 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.authority.AuthorityUtils;
 import org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.JwtRequestPostProcessor;
 import org.springframework.test.context.TestPropertySource;
+import org.springframework.transaction.CannotCreateTransactionException;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -40,6 +41,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -264,6 +266,19 @@ class ApiAuthorizationRulesTest {
                 "InstrumentController.patch")), checked.toString());
     }
 
+    /**
+     * El pool no da una conexion dentro de {@code spring.datasource.hikari.connection-timeout} (10 s, por
+     * debajo de los 15 s del gateway): Spring lo dice con {@code CannotCreateTransactionException}, y es un
+     * 503 {@code APP-503} con {@code Retry-After}, no el 500 {@code APP-500} del cajon de sastre.
+     */
+    @Test
+    void aRequestThatGetsNoDatabaseConnectionInTimeIs503WithRetryAfterAndNotA500() throws Exception {
+        mockMvc.perform(get(API + "/vehicle-types").with(withRoles(SecurityRoles.RESOURCES_READ)))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(header().string("Retry-After", "1"))
+                .andExpect(jsonPath("$.errorCode").value("APP-503"));
+    }
+
     private void expect(MockHttpServletRequestBuilder request, int status, String... roles) throws Exception {
         mockMvc.perform(request.with(withRoles(roles))).andExpect(status().is(status));
     }
@@ -285,6 +300,13 @@ class ApiAuthorizationRulesTest {
                 "/reports/position-discrepancies"})
         String read() {
             return "ok";
+        }
+
+        /** Lo que lanza Spring cuando Hikari no da una conexion a tiempo. */
+        @GetMapping("/vehicle-types")
+        String noConnection() {
+            throw new CannotCreateTransactionException("Could not open JPA EntityManager for transaction",
+                    new java.sql.SQLTransientConnectionException("HikariPool-1 - Connection is not available, request timed out after 10000ms"));
         }
 
         @PostMapping({"/people", "/units", "/parking-sites", "/vehicles", "/vehicles/{id}/locations", "/units/{id}/members/{person}/leave",

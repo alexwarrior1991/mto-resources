@@ -75,8 +75,9 @@ Three layers under `com.alejandro.mtoresources`, the same split as `mto-maintena
   merge-patch, `PreferHeader`/`OperationResponses`, the exception handler, `actuator/RepublishEndpoint`),
   `messaging/rabbitmq` (`MaintenanceEventConsumer`, `FieldEventConsumer`, `MasterDataEventConsumer`),
   `messaging/outbox` (copy of `mto-configuration`'s), `keycloak` (`RestClientKeycloakDirectory`: the Admin
-  API, paged, a missing role empty, anything else `KCK-503`).
-- `configuration` — security, `rabbitmq`, `messaging` (signature), `outbox`, `async` (virtual threads,
+  API, paged up to `app.keycloak.admin.max-pages`, a missing role empty, anything else `KCK-503`).
+- `configuration` — security (also `KeycloakHttpProperties`, `app.keycloak.http.*`, and `KeycloakHttpClients`:
+  the token request and the JWK Set download with their timeouts), `rabbitmq`, `messaging` (signature), `outbox`, `async` (virtual threads,
   `OperationsProperties`, the scheduler of the background operations), `scheduling`
   (`SchedulingConfiguration`, the pool the `@Scheduled` jobs run in), `expiry` (`ExpiryWatchProperties`,
   `app.resources.expiry.*`: `enabled`, `cron` in UTC, `warning-days` 30; the daily scheduler of
@@ -84,7 +85,7 @@ Three layers under `com.alejandro.mtoresources`, the same split as `mto-maintena
   (`TelematicsProperties`, `app.resources.telematics.min-interval`, 5 min), `keycloak`
   (`KeycloakAdminProperties`, `app.keycloak.admin.*`, and the `RestClient` with the token of
   `mto-resources-svc`, built here and not taken from the context, like the stock client of `mto-maintenance`;
-  off in the tests), JPA auditing, OpenAPI, `Clock`.
+  `report-deadline`, 12 s, and `max-pages`, 50; off in the tests), JPA auditing, OpenAPI, `Clock`.
 
 ### Rules that must not be broken
 
@@ -165,6 +166,16 @@ Three layers under `com.alejandro.mtoresources`, the same split as `mto-maintena
   work did (`markSucceededAfterAbandon`, `markFailedAfterAbandon`, a WARN; `abandonedAt` stays in the
   answer); a result that cannot be recorded is retried, never turned into a failure, and whoever waits
   receives the work's result or error all the same; the abandon check beats first for its own process.
+- **Nothing waits for Keycloak or for a connection longer than the gateway (15 s)**
+  (`docs/01-architecture.md`, *Calls to Keycloak and their deadlines*). A hand-built
+  `AuthorizedClientServiceOAuth2AuthorizedClientManager` takes its provider from
+  `KeycloakHttpClients.clientCredentialsProvider` (Spring Security's default token client has no timeout at
+  all), and the `JwtDecoder` its `restOperations` from `KeycloakHttpClients.jwkSetRestOperations` (the default
+  is 30 s + 30 s); a `RestClient` given to `setRestClient` keeps the form and token-response converters and the
+  `OAuth2ErrorResponseErrorHandler` of the default one. The discrepancy report reads Keycloak on a virtual
+  thread under one deadline (`app.keycloak.admin.report-deadline`, 12 s) and at most `max-pages` per profile;
+  past either, `KCK-503`. A request waits 10 s for a pool connection (`DATABASE_POOL_CONNECTION_TIMEOUT`), then
+  503 `APP-503` with `Retry-After`. No global `lock_timeout`: the lock waits here are on purpose.
 - `@Transactional(noRollbackFor = BusinessException.class)` on `VehicleLocationService.record`: its rules
   are checked before writing anything, so a refusal does not doom the inbox transaction of the shift
   consumer, which records `UNKNOWN` with the reason instead.
@@ -230,8 +241,13 @@ codes because the database is shared (the expiry watcher, called by hand, sees e
 looks only at the events about its own ids). `DomainModelTest`, `ApiAuthorizationRulesTest` (probe controllers
 on the real routes, and the `@PreAuthorize` of every real `PUT`/`PATCH` whose body can say
 `active=false`), `SecurityLayerTest`, `MessagingLayerTest` (the consumer), `MessagingContractExamplesTest`,
-`JpaEntityModelTest`, `KeycloakClientTest` (the Admin API against a `MockRestServiceServer`: the pages, a
-missing role, `KCK-503`; in `BusinessLayerTest` the report runs on a `@Primary` `FakeKeycloakDirectory`),
+`JpaEntityModelTest`, `KeycloakClientTest` (the Admin API against a `MockRestServiceServer`: the pages and
+their cap, a missing role, `KCK-503`; and the client as the configuration wires it against a local server: a
+token endpoint that accepts and never answers, and the token client with timeouts still speaking OAuth2; in
+`BusinessLayerTest` the report runs on a `@Primary` `FakeKeycloakDirectory`, and its deadline on a directory
+that never answers). The JWK Set that never answers is a method of `SecurityLayerTest`, the 503 `APP-503` of
+`ApiAuthorizationRulesTest` (the class with the real exception handler) and the pool's timeout of
+`MtoResourcesApplicationTests`.
 `MtoResourcesApplicationTests` (the whole context with Tomcat, that requests
 and background work run on virtual threads, and that a blocked `@Scheduled` job does not stop the others,
 with virtual threads and without) and the outbox's own tests under
