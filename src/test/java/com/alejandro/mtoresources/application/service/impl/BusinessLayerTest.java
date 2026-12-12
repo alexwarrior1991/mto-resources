@@ -288,6 +288,8 @@ class BusinessLayerTest extends PostgreSQLTestContainer {
     @Autowired
     private FakeKeycloakDirectory directory;
     @Autowired
+    private com.alejandro.mtoresources.infrastructure.persistence.repository.PersonRepository personRows;
+    @Autowired
     private PlatformTransactionManager transactionManager;
 
     /** Una persona autenticada, como en una peticion: lo que se escribe lleva su nombre y no {@code unknown}. */
@@ -2221,6 +2223,40 @@ class BusinessLayerTest extends PostgreSQLTestContainer {
         } finally {
             directory.failing = false;
         }
+    }
+
+    /**
+     * Cada llamada a Keycloak tiene su timeout, pero el informe hace varias seguidas (un perfil tras otro,
+     * pagina tras pagina): sin un plazo para todas, un Keycloak lento en cada una sumaba mucho mas de los
+     * 15 s del gateway. Cumplido el plazo es {@code KCK-503}, y la lectura se interrumpe en vez de seguir sola.
+     */
+    @Test
+    void theDiscrepancyReportGivesUpWithKeycloakUnavailableWhenKeycloakDoesNotAnswerItAllWithinItsDeadline() throws Exception {
+        java.util.concurrent.CountDownLatch interrupted = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+        KeycloakDirectory slow = roleName -> {
+            calls.incrementAndGet();
+            try {
+                new java.util.concurrent.CountDownLatch(1).await();
+            } catch (InterruptedException stop) {
+                interrupted.countDown();
+                Thread.currentThread().interrupt();
+            }
+            return List.of();
+        };
+        PositionDiscrepancyServiceImpl withDeadline = new PositionDiscrepancyServiceImpl(slow, personRows, java.time.Clock.systemUTC(),
+                operationExecutor, java.time.Duration.ofMillis(200));
+
+        KeycloakUnavailableException late = org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(5),
+                () -> assertThrows(KeycloakUnavailableException.class, withDeadline::report), "The report has no deadline of its own");
+
+        assertTrue(late.getMessage().contains("within 200 ms"), late.getMessage());
+        assertTrue(interrupted.await(5, java.util.concurrent.TimeUnit.SECONDS), "The reading left behind is interrupted, not left running");
+        assertEquals(1, calls.get(), "And it asks for no other profile once interrupted");
+
+        // Dentro del plazo, el informe de siempre; y el fallo de Keycloak sigue llegando tal cual.
+        assertNotNull(new PositionDiscrepancyServiceImpl(roleName -> List.of(), personRows, java.time.Clock.systemUTC(), operationExecutor,
+                java.time.Duration.ofSeconds(5)).report());
     }
 
     // ------------------------------------------------------------------------ fixtures

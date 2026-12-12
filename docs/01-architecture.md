@@ -41,7 +41,36 @@ works it holds a Hikari connection. So the pool size is explicit (`DATABASE_POOL
 `mto-maintenance` and `mto-stock`: the pools of every service share the 100 `max_connections` of the
 PostgreSQL of `mto-platform`) and everything that runs in the background has a cap for the whole
 deployment (`app.operations.max-active`, 4), counted in the database, not in a semaphore that three
-replicas would triple.
+replicas would triple. A request waits at most `spring.datasource.hikari.connection-timeout`
+(`DATABASE_POOL_CONNECTION_TIMEOUT`, 10000 ms, below the gateway's 15 s read timeout) for a connection:
+past it, 503 `APP-503` with `Retry-After`, instead of waiting, and committing, after the gateway has
+answered 504 for it (Hikari's default is 30 s).
+
+## Calls to Keycloak and their deadlines
+
+Nothing that waits for Keycloak waits without a limit, and nothing waits longer than the gateway (15 s):
+
+| Call | Limit | Property (variable) |
+|---|---|---|
+| The JWK Set the JWTs are validated with (lazy, cached by Spring Security) | connect 2 s, read 3 s (Spring Security's default is 30 s + 30 s) | `app.keycloak.http.jwk-set-connect-timeout`, `jwk-set-read-timeout` (`KEYCLOAK_JWK_SET_*`) |
+| The token of `mto-resources-svc` (`client_credentials`) | connect 2 s, the whole answer 5 s (Spring Security's default client has **no** timeout) | `app.keycloak.http.token-connect-timeout`, `token-read-timeout` (`KEYCLOAK_TOKEN_*`) |
+| Each page of the Admin API | connect 2 s, read 10 s | `spring.http.clients.*` (`APP_KEYCLOAK_ADMIN_CONNECT_TIMEOUT`, `APP_KEYCLOAK_ADMIN_READ_TIMEOUT`) |
+| The whole discrepancy report (the token and every page of every profile) | 12 s, and 50 pages of 100 users per profile | `app.keycloak.admin.report-deadline`, `max-pages` (`APP_KEYCLOAK_ADMIN_REPORT_DEADLINE`, `APP_KEYCLOAK_ADMIN_MAX_PAGES`) |
+
+`KeycloakHttpClients` builds the first two as Spring Security builds its defaults (the same message
+converters and OAuth2 error handler for the token, the same `RestTemplate` for the JWK Set) with the
+timeouts added. The report reads Keycloak on a virtual thread so that it can stop waiting: past its
+deadline the reading is interrupted and the answer is 503 `KCK-503`. A JWK Set that cannot be downloaded
+is a 401 for that request, as before, only sooner: Spring Security's `withJwkSetUri` builder does not
+expose Nimbus's outage tolerance (serving the cached set while Keycloak is down), so there is none.
+
+No global `lock_timeout`, on purpose. The waits on row locks here are part of the rules (units, then
+people, a vehicle: locked in one fixed order for the length of one write, so that counts and the order of
+the published events are right), a background operation holds its scope for as long as its work lasts
+(`BudgetedOperations`, which waits for it without a connection), and the outbox and the inbox claim with
+`skip locked`. A global timeout would turn a write that queued behind another into an error the client
+has to repeat, and would cut the background work it exists to let finish. What bounds a request is the
+connection timeout above and the gateway.
 
 ## Background operations (`BudgetedOperations`)
 
