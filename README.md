@@ -65,7 +65,8 @@ Nothing waits for Keycloak or for a database connection longer than the gateway'
 (`KEYCLOAK_TOKEN_CONNECT_TIMEOUT`/`KEYCLOAK_TOKEN_READ_TIMEOUT`, 2 s / 5 s), the JWK Set
 (`KEYCLOAK_JWK_SET_CONNECT_TIMEOUT`/`KEYCLOAK_JWK_SET_READ_TIMEOUT`, 2 s / 3 s), the whole report
 (`APP_KEYCLOAK_ADMIN_REPORT_DEADLINE`, 12 s; `APP_KEYCLOAK_ADMIN_MAX_PAGES`, 50) and the pool
-(`DATABASE_POOL_CONNECTION_TIMEOUT`, 10000 ms, then 503 `APP-503`).
+(`DATABASE_POOL_CONNECTION_TIMEOUT`, 10000 ms, then 503 `APP-503`). Opening the connection to the broker
+has its deadline too (`SPRING_RABBITMQ_CONNECTION_TIMEOUT`, 5 s instead of the RabbitMQ client's 60 s).
 `APP_RABBITMQ_QUEUES_TYPE=quorum` declares the three queues it consumes and their DLQs as quorum, for a
 RabbitMQ cluster as on OpenShift (`classic` by default; an existing queue has to be deleted to change
 type; `APP_RABBITMQ_QUEUES_DELIVERY_LIMIT`, `5`, the unacknowledged deliveries before the DLQ).
