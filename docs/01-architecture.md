@@ -46,6 +46,12 @@ replicas would triple. A request waits at most `spring.datasource.hikari.connect
 past it, 503 `APP-503` with `Retry-After`, instead of waiting, and committing, after the gateway has
 answered 504 for it (Hikari's default is 30 s).
 
+The connection to the broker is opened with a deadline as well: `spring.rabbitmq.connection-timeout`
+(`SPRING_RABBITMQ_CONNECTION_TIMEOUT`, 5 s) instead of the 60 s the RabbitMQ client waits by default for a
+host that does not route (its AMQP handshake with a broker that accepts and does not answer is already cut
+at 10 s). Who waits for it is the outbox relay and the listener containers when they reconnect, never a
+request.
+
 ## Calls to Keycloak and their deadlines
 
 Nothing that waits for Keycloak waits without a limit, and nothing waits longer than the gateway (15 s):
