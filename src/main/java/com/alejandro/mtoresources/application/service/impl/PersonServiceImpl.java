@@ -11,11 +11,14 @@ import com.alejandro.mtoresources.application.exception.DuplicateCodeException;
 import com.alejandro.mtoresources.application.exception.NotFoundException;
 import com.alejandro.mtoresources.application.exception.OrganizationRuleException;
 import com.alejandro.mtoresources.application.exception.StaleVersionException;
+import com.alejandro.mtoresources.application.exception.UnknownUserException;
 import com.alejandro.mtoresources.application.exception.ValidationException;
 import com.alejandro.mtoresources.application.mapper.PageMapper;
 import com.alejandro.mtoresources.application.mapper.PersonMapper;
 import com.alejandro.mtoresources.application.service.DomainEventPublisher;
 import com.alejandro.mtoresources.application.service.EntityAuditService;
+import com.alejandro.mtoresources.application.service.KeycloakDirectory;
+import com.alejandro.mtoresources.application.service.KeycloakDirectory.DirectoryUser;
 import com.alejandro.mtoresources.application.service.PersonService;
 import com.alejandro.mtoresources.configuration.security.CurrentUserService;
 import com.alejandro.mtoresources.domain.model.CrewComposition;
@@ -31,10 +34,13 @@ import com.alejandro.mtoresources.infrastructure.persistence.repository.PersonRe
 import com.alejandro.mtoresources.infrastructure.persistence.repository.TeamMemberRepository;
 import com.alejandro.mtoresources.infrastructure.persistence.specification.PersonSpecification;
 import com.alejandro.mtoresources.infrastructure.persistence.specification.SpecificationUtils;
+import jakarta.persistence.OptimisticLockException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Clock;
 import java.time.LocalDate;
@@ -42,7 +48,6 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
@@ -53,6 +58,8 @@ import java.util.UUID;
 class PersonServiceImpl implements PersonService {
 
     private static final Set<String> CLEARABLE = Set.of("employeeNumber", "username", "keycloakUserId", "company", "phone");
+    /** Como llama Keycloak al usuario de una cuenta de servicio: no es el de una persona (mto-users lo reserva). */
+    static final String SERVICE_ACCOUNT_PREFIX = "service-account-";
 
     private final PersonRepository repository;
     private final OrganizationUnitRepository unitRepository;
@@ -65,13 +72,24 @@ class PersonServiceImpl implements PersonService {
     private final Unavailability unavailability;
     private final CurrentUserService currentUser;
     private final Clock clock;
+    private final KeycloakDirectory directory;
+    private final KeycloakReads keycloak;
+    private final PlatformTransactionManager transactionManager;
 
+    /**
+     * Keycloak primero, fuera de la transaccion y sin ninguna fila retenida: si no responde, nada se ha
+     * leido ni escrito de la base (503 {@code KCK-503}). El {@code keycloakUserId} de la peticion se ignora.
+     */
     @Override
-    @Transactional
     public PersonResponse create(PersonRequest request) {
         String username = username(request.username());
+        DirectoryUser user = username == null ? null : keycloakUser(username);
+        return transactions().execute(status -> create(request, username, user));
+    }
+
+    private PersonResponse create(PersonRequest request, String username, DirectoryUser user) {
         String employeeNumber = SpecificationUtils.normalize(request.employeeNumber());
-        String keycloakUserId = SpecificationUtils.normalize(request.keycloakUserId());
+        String keycloakUserId = user == null ? null : user.id();
         requireUnique(null, username, employeeNumber, keycloakUserId);
 
         PersonEmployer employer = request.employer() == null ? PersonEmployer.OWN : request.employer();
@@ -83,6 +101,7 @@ class PersonServiceImpl implements PersonService {
                 .employeeNumber(employeeNumber)
                 .username(username)
                 .keycloakUserId(keycloakUserId)
+                .userEnabled(user == null ? null : user.enabled())
                 .employer(employer)
                 .company(SpecificationUtils.normalize(request.company()))
                 .phone(SpecificationUtils.normalize(request.phone()))
@@ -96,15 +115,31 @@ class PersonServiceImpl implements PersonService {
     }
 
     @Override
-    @Transactional
     public PersonResponse update(UUID id, PersonUpdateRequest request) {
         return patch(id, MergePatch.of(request));
     }
 
+    /**
+     * Un usuario que se pone o se cambia se busca antes en Keycloak, fuera de la transaccion; el que no
+     * cambia no se vuelve a buscar (una persona de antes de {@code V15} sigue editandose con el suyo).
+     */
     @Override
-    @Transactional
     public PersonResponse patch(UUID id, MergePatch<PersonUpdateRequest> patch) {
         PatchRules.requireClearable(patch, CLEARABLE);
+        PersonUpdateRequest values = patch.values();
+        String username = username(values.username());
+        DirectoryUser user = null;
+        if (username != null && !values.isDeactivating()) {
+            String current = repository.findById(id).map(Person::getUsername).orElseThrow(() -> new NotFoundException("Person", id));
+            if (!username.equalsIgnoreCase(current)) {
+                user = keycloakUser(username);
+            }
+        }
+        DirectoryUser verified = user;
+        return transactions().execute(status -> patch(id, patch, username, verified));
+    }
+
+    private PersonResponse patch(UUID id, MergePatch<PersonUpdateRequest> patch, String username, DirectoryUser user) {
         PersonUpdateRequest values = patch.values();
         Person person = lookups.person(id);
         StaleVersionException.check("Person " + person.getCode(), person.getVersion(), values.version());
@@ -119,7 +154,7 @@ class PersonServiceImpl implements PersonService {
         // Y su fila, aunque no cambie nada de ella: su evento cuenta sus cualificaciones, que se cambian con
         // la persona bloqueada (PersonQualificationServiceImpl).
         repository.findByIdForUpdate(id);
-        String before = teamFacing(person);
+        String before = OrganizationLookups.teamFacing(person);
 
         if (values.firstName() != null) {
             person.setFirstName(PatchRules.requireText(values.firstName(), "firstName"));
@@ -132,8 +167,18 @@ class PersonServiceImpl implements PersonService {
             person.setCategory(values.category());
         }
         PatchRules.set(patch, "employeeNumber", SpecificationUtils.normalize(values.employeeNumber()), person::setEmployeeNumber);
-        PatchRules.set(patch, "username", username(values.username()), person::setUsername);
-        PatchRules.set(patch, "keycloakUserId", SpecificationUtils.normalize(values.keycloakUserId()), person::setKeycloakUserId);
+        if (user != null) {
+            person.setUsername(username);
+            person.setKeycloakUserId(user.id());
+            person.setUserEnabled(user.enabled());
+        } else if (username != null && !username.equalsIgnoreCase(person.getUsername())) {
+            // Otro cambio su usuario entre la lectura de antes y esta: el de la peticion no se ha comprobado.
+            throw new OptimisticLockException("The username of " + person.getCode() + " changed meanwhile");
+        } else if (username == null && patch.clears("username")) {
+            person.setUsername(null);
+            person.setKeycloakUserId(null);
+            person.setUserEnabled(null);
+        }
         PatchRules.set(patch, "employer", values.employer(), person::setEmployer);
         PatchRules.set(patch, "company", SpecificationUtils.normalize(values.company()), person::setCompany);
         PatchRules.set(patch, "phone", SpecificationUtils.normalize(values.phone()), person::setPhone);
@@ -146,7 +191,7 @@ class PersonServiceImpl implements PersonService {
         Person saved = repository.saveAndFlush(person);
         events.publish(ResourcesEvents.person(saved, qualifications.findAllOfPerson(saved.getId()),
                 unavailability.ofPerson(saved.getId()), ResourcesEvents.UPDATED));
-        if (!before.equals(teamFacing(saved))) {
+        if (!before.equals(OrganizationLookups.teamFacing(saved))) {
             lookups.publishActiveTeamsUpdated(teams);
         }
         return mapper.toResponse(saved);
@@ -273,16 +318,27 @@ class PersonServiceImpl implements PersonService {
         }
     }
 
+    /**
+     * El usuario de Keycloak con ese nombre, con plazo. Sin el, o si es una cuenta de servicio, 400
+     * {@code PER-001}; si Keycloak no responde, 503 {@code KCK-503}: nunca se da por bueno sin comprobarlo.
+     */
+    private DirectoryUser keycloakUser(String username) {
+        if (username.startsWith(SERVICE_ACCOUNT_PREFIX)) {
+            throw new UnknownUserException(username + " is a service account: a person is linked to the user of a person");
+        }
+        return keycloak.within("for the user " + username, () -> directory.findUserByUsername(username))
+                .orElseThrow(() -> new UnknownUserException("Keycloak has no user called " + username
+                        + ": create it in Users first, or leave the person without one"));
+    }
+
+    private TransactionTemplate transactions() {
+        return new TransactionTemplate(transactionManager);
+    }
+
     /** Keycloak guarda los nombres de usuario en minusculas. */
     private static String username(String value) {
         String normalized = SpecificationUtils.normalize(value);
         return normalized == null ? null : normalized.toLowerCase(Locale.ROOT);
-    }
-
-    /** Lo que sale de una persona en el evento de su equipo. */
-    private static String teamFacing(Person person) {
-        return String.join("|", person.fullName(), Objects.toString(person.getUsername(), ""), person.getCategory().name(),
-                person.getCode());
     }
 
     private static MeResponse.Unit unit(OrganizationUnit unit, MeResponse.Role role) {

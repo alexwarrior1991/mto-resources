@@ -21,7 +21,9 @@ import org.hibernate.type.SqlTypes;
 
 /**
  * Una persona del dominio, tenga o no usuario en Keycloak: un operario sin login tiene su ficha igual.
- * Su categoria dice lo que es; a quien dirige lo dice el organigrama.
+ * Su categoria dice lo que es; a quien dirige lo dice el organigrama. Su usuario, si lo tiene, es uno que
+ * existe en Keycloak: {@code username} se comprueba alli al ponerlo, y {@code keycloakUserId} y
+ * {@code userEnabled} los pone el servicio, nunca quien llama.
  */
 @Entity
 @Audited
@@ -62,6 +64,13 @@ public class Person extends VersionedEntity {
     @Size(max = 100)
     @Column(name = "keycloak_user_id", length = 100)
     private String keycloakUserId;
+
+    /**
+     * Si su usuario de Keycloak esta activo, tal como lo dijo Keycloak al enlazarlo o el ultimo evento de
+     * {@code mto-users}. Nulo sin usuario, y en una persona de antes de {@code V15} hasta que se sabe.
+     */
+    @Column(name = "user_enabled")
+    private Boolean userEnabled;
 
     @NotNull
     @Enumerated(EnumType.STRING)

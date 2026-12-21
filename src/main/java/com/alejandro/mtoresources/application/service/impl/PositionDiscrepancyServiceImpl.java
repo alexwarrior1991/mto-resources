@@ -2,16 +2,15 @@ package com.alejandro.mtoresources.application.service.impl;
 
 import com.alejandro.mtoresources.application.dto.report.PositionDiscrepancy;
 import com.alejandro.mtoresources.application.dto.report.PositionDiscrepancyReport;
+import com.alejandro.mtoresources.application.dto.report.UserDiscrepancy;
 import com.alejandro.mtoresources.application.service.KeycloakDirectory;
+import com.alejandro.mtoresources.application.service.KeycloakDirectory.DirectoryUser;
 import com.alejandro.mtoresources.application.service.PositionDiscrepancyService;
 import com.alejandro.mtoresources.infrastructure.persistence.entity.Person;
 import com.alejandro.mtoresources.infrastructure.persistence.entity.PersonCategory;
 import com.alejandro.mtoresources.infrastructure.persistence.repository.PersonRepository;
 import com.alejandro.mtoresources.application.exception.KeycloakUnavailableException;
-import com.alejandro.mtoresources.configuration.async.AsyncConfiguration;
-import com.alejandro.mtoresources.configuration.keycloak.KeycloakAdminProperties;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.core.task.AsyncTaskExecutor;
 import org.springframework.stereotype.Service;
 
@@ -26,10 +25,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.TreeSet;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 
 /**
  * Lee de Keycloak quien tiene cada perfil de puesto ({@code mto-position-*}, de
@@ -37,11 +32,12 @@ import java.util.concurrent.TimeoutException;
  * persona activa con usuario, por el usuario sin mayusculas. Primero Keycloak, fuera de la transaccion: si
  * no responde, no se ha leido nada de la base. Cada categoria tiene su perfil.
  *
- * <p>Toda la lectura de Keycloak (el token y cada pagina de cada perfil) tiene un plazo, el de
- * {@code app.keycloak.admin.report-deadline}, por debajo de los 15 s del gateway: cada llamada tiene su
- * timeout, pero son varias seguidas y un Keycloak lento en todas sumaba minutos con el gateway ya contestado.
- * Corre en un hilo aparte para poder dejar de esperarla; cumplido el plazo se interrumpe y es 503
- * {@code KCK-503}.</p>
+ * <p>Lee ademas los usuarios del realm, y dice que personas activas tienen un usuario que alli no existe o
+ * esta desactivado ({@code withoutActiveUser}): lo que un evento de {@code mto-users} que no llego dejo sin
+ * contar, y las fichas de antes de que el usuario se comprobara.</p>
+ *
+ * <p>Toda la lectura de Keycloak (el token, cada pagina de cada perfil y las de los usuarios) tiene un plazo,
+ * el de {@code app.keycloak.admin.report-deadline} ({@link KeycloakReads}); cumplido, 503 {@code KCK-503}.</p>
  */
 @Service
 class PositionDiscrepancyServiceImpl implements PositionDiscrepancyService {
@@ -52,49 +48,43 @@ class PositionDiscrepancyServiceImpl implements PositionDiscrepancyService {
     private final KeycloakDirectory directory;
     private final PersonRepository personRepository;
     private final Clock clock;
-    private final AsyncTaskExecutor executor;
-    private final Duration deadline;
+    private final KeycloakReads keycloak;
 
     @Autowired
-    PositionDiscrepancyServiceImpl(KeycloakDirectory directory, PersonRepository personRepository, Clock clock,
-                                   @Qualifier(AsyncConfiguration.TASK_EXECUTOR) AsyncTaskExecutor executor,
-                                   KeycloakAdminProperties properties) {
-        this(directory, personRepository, clock, executor, properties.reportDeadline());
+    PositionDiscrepancyServiceImpl(KeycloakDirectory directory, PersonRepository personRepository, Clock clock, KeycloakReads keycloak) {
+        this.directory = directory;
+        this.personRepository = personRepository;
+        this.clock = clock;
+        this.keycloak = keycloak;
     }
 
     PositionDiscrepancyServiceImpl(KeycloakDirectory directory, PersonRepository personRepository, Clock clock,
                                    AsyncTaskExecutor executor, Duration deadline) {
-        this.directory = directory;
-        this.personRepository = personRepository;
-        this.clock = clock;
-        this.executor = executor;
-        this.deadline = deadline;
+        this(directory, personRepository, clock, new KeycloakReads(executor, deadline));
+    }
+
+    /** Lo que se lee de Keycloak para un informe: quien tiene cada perfil de puesto, y los usuarios que hay. */
+    private record Reading(Map<String, TreeSet<String>> holders, Map<String, DirectoryUser> users) {
     }
 
     @Override
     public PositionDiscrepancyReport report() {
-        return compare(holdersWithinDeadline());
+        // Todo Keycloak dentro de un solo plazo, o KCK-503: los perfiles primero y despues los usuarios.
+        return compare(keycloak.within("the whole report", () -> new Reading(holders(), users())));
     }
 
-    /** Quien tiene cada perfil, o {@code KCK-503} si Keycloak no lo ha dicho todo dentro del plazo. */
-    private Map<String, TreeSet<String>> holdersWithinDeadline() {
-        Future<Map<String, TreeSet<String>>> reading = executor.submit(this::holders);
-        try {
-            return reading.get(deadline.toMillis(), TimeUnit.MILLISECONDS);
-        } catch (TimeoutException late) {
-            reading.cancel(true);
-            throw new KeycloakUnavailableException("Keycloak did not answer the whole report within " + deadline.toMillis()
-                    + " ms (app.keycloak.admin.report-deadline)");
-        } catch (InterruptedException interrupted) {
-            reading.cancel(true);
-            Thread.currentThread().interrupt();
-            throw new KeycloakUnavailableException("Reading Keycloak was interrupted", interrupted);
-        } catch (ExecutionException failed) {
-            if (failed.getCause() instanceof RuntimeException failure) {
-                throw failure;
-            }
-            throw new KeycloakUnavailableException("Keycloak cannot be read now (" + failed.getCause() + ")", failed.getCause());
+    /** usuario (sin mayusculas) -> su usuario de Keycloak. Hasta {@code max-pages} paginas, como cada perfil. */
+    private Map<String, DirectoryUser> users() {
+        if (Thread.currentThread().isInterrupted()) {
+            throw new KeycloakUnavailableException("Reading Keycloak was interrupted");
         }
+        Map<String, DirectoryUser> users = new HashMap<>();
+        directory.users().forEach(user -> {
+            if (user.username() != null) {
+                users.put(user.username().toLowerCase(Locale.ROOT), user);
+            }
+        });
+        return users;
     }
 
     /** usuario -> sus perfiles de puesto, en orden. Deja de pedir perfiles en cuanto lo interrumpen. */
@@ -111,7 +101,8 @@ class PositionDiscrepancyServiceImpl implements PositionDiscrepancyService {
     }
 
     /** La lectura de las fichas es una sola consulta de columnas simples: no hace falta transaccion. */
-    private PositionDiscrepancyReport compare(Map<String, TreeSet<String>> holders) {
+    private PositionDiscrepancyReport compare(Reading reading) {
+        Map<String, TreeSet<String>> holders = reading.holders();
         Map<String, Person> byUsername = new HashMap<>();
         for (Person person : personRepository.findAllWithUsername()) {
             String username = person.getUsername().toLowerCase(Locale.ROOT);
@@ -122,6 +113,7 @@ class PositionDiscrepancyServiceImpl implements PositionDiscrepancyService {
         List<PositionDiscrepancy> several = new ArrayList<>();
         List<PositionDiscrepancy> without = new ArrayList<>();
         List<PositionDiscrepancy> withoutRecord = new ArrayList<>();
+        List<UserDiscrepancy> withoutActiveUser = new ArrayList<>();
         int checked = 0;
         for (Map.Entry<String, Person> entry : new TreeMap<>(byUsername).entrySet()) {
             Person person = entry.getValue();
@@ -129,6 +121,12 @@ class PositionDiscrepancyServiceImpl implements PositionDiscrepancyService {
                 continue;
             }
             checked++;
+            DirectoryUser user = reading.users().get(entry.getKey());
+            if (user == null) {
+                withoutActiveUser.add(of(person, UserDiscrepancy.Reason.USER_NOT_FOUND));
+            } else if (Boolean.FALSE.equals(user.enabled())) {
+                withoutActiveUser.add(of(person, UserDiscrepancy.Reason.USER_DISABLED));
+            }
             List<String> profiles = List.copyOf(holders.getOrDefault(entry.getKey(), new TreeSet<>()));
             String expected = POSITION_PROFILES.get(person.getCategory());
             if (profiles.size() > 1) {
@@ -149,7 +147,13 @@ class PositionDiscrepancyServiceImpl implements PositionDiscrepancyService {
         });
         Comparator<PositionDiscrepancy> byUser = Comparator.comparing(PositionDiscrepancy::username);
         return new PositionDiscrepancyReport(clock.instant(), checked, holders.size(), sorted(wrong, byUser), sorted(several, byUser),
-                sorted(without, byUser), sorted(withoutRecord, byUser));
+                sorted(without, byUser), sorted(withoutRecord, byUser),
+                withoutActiveUser.stream().sorted(Comparator.comparing(UserDiscrepancy::username)).toList());
+    }
+
+    private static UserDiscrepancy of(Person person, UserDiscrepancy.Reason reason) {
+        return new UserDiscrepancy(person.getId(), person.getCode(), person.fullName(), person.getUsername(), person.getCategory(),
+                person.getKeycloakUserId(), reason);
     }
 
     private static PositionDiscrepancy of(Person person, String expected, List<String> profiles) {

@@ -20,11 +20,13 @@ import com.alejandro.mtoresources.configuration.rabbitmq.MaintenanceRabbitProper
 import com.alejandro.mtoresources.configuration.rabbitmq.MasterDataRabbitProperties;
 import com.alejandro.mtoresources.configuration.rabbitmq.RabbitMqConfiguration;
 import com.alejandro.mtoresources.configuration.rabbitmq.ResourcesEventsProperties;
+import com.alejandro.mtoresources.configuration.rabbitmq.UsersRabbitProperties;
 import com.alejandro.mtoresources.infrastructure.messaging.rabbitmq.FieldEventConsumer;
 import com.alejandro.mtoresources.infrastructure.messaging.rabbitmq.FieldRabbitMqNames;
 import com.alejandro.mtoresources.infrastructure.messaging.rabbitmq.MaintenanceEventConsumer;
 import com.alejandro.mtoresources.infrastructure.messaging.rabbitmq.MaintenanceRabbitMqNames;
 import com.alejandro.mtoresources.infrastructure.messaging.rabbitmq.MasterDataEventConsumer;
+import com.alejandro.mtoresources.infrastructure.messaging.rabbitmq.UsersEventConsumer;
 import com.alejandro.mtoresources.infrastructure.messaging.rabbitmq.MasterDataRabbitMqNames;
 import com.alejandro.mtoresources.infrastructure.messaging.rabbitmq.ResourcesRabbitMqNames;
 import com.alejandro.mtoresources.infrastructure.messaging.rabbitmq.SourceMessageHeaders;
@@ -57,8 +59,8 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
 /**
- * Los consumidores de los turnos de {@code mto-maintenance}, de las posiciones de {@code mto-field} y de los
- * puntos de acceso a la via de {@code mto-configuration}, su topologia, los nombres del canal propio y cuando se
+ * Los consumidores de los turnos de {@code mto-maintenance}, de las posiciones de {@code mto-field}, de los
+ * puntos de acceso a la via de {@code mto-configuration} y de las cuentas de usuario de {@code mto-users}, su topologia, los nombres del canal propio y cuando se
  * planifica el vigilante de caducidades.
  */
 class MessagingLayerTest {
@@ -105,12 +107,12 @@ class MessagingLayerTest {
     }
 
     /**
-     * Sin decir nada, las tres colas (turnos, posiciones y puntos de acceso) y sus DLQ se declaran
+     * Sin decir nada, las cuatro colas (turnos, posiciones, puntos de acceso y usuarios) y sus DLQ se declaran
      * exactamente como antes: clasicas, sin {@code x-queue-type} ni {@code x-delivery-limit}. Un argumento de mas
      * haria que el broker rechazase la redeclaracion de una cola ya creada y se cayese toda la topologia.
      */
     @Test
-    void byDefaultTheThreeQueuesAndTheirDeadLettersAreClassicAndDeclaredAsBefore() {
+    void byDefaultTheFourQueuesAndTheirDeadLettersAreClassicAndDeclaredAsBefore() {
         RabbitMqConfiguration topology = topology();
 
         assertEquals(Map.of(MaintenanceRabbitMqNames.ARG_DEAD_LETTER_EXCHANGE, "mto.resources.maintenance.queue.dlx",
@@ -122,33 +124,102 @@ class MessagingLayerTest {
         assertEquals(Map.of(MaintenanceRabbitMqNames.ARG_DEAD_LETTER_EXCHANGE, "mto.resources.master-data.queue.dlx",
                         MaintenanceRabbitMqNames.ARG_DEAD_LETTER_ROUTING_KEY, "mto.resources.master-data.queue.dlq"),
                 topology.masterDataQueue().getArguments());
+        assertEquals(Map.of(MaintenanceRabbitMqNames.ARG_DEAD_LETTER_EXCHANGE, "mto.resources.users.queue.dlx",
+                        MaintenanceRabbitMqNames.ARG_DEAD_LETTER_ROUTING_KEY, "mto.resources.users.queue.dlq"),
+                topology.usersQueue().getArguments());
         for (org.springframework.amqp.core.Queue deadLetters : List.of(topology.maintenanceDeadLetterQueue(),
-                topology.fieldDeadLetterQueue(), topology.masterDataDeadLetterQueue())) {
+                topology.fieldDeadLetterQueue(), topology.masterDataDeadLetterQueue(), topology.usersDeadLetterQueue())) {
             assertEquals(Map.of(), deadLetters.getArguments(), deadLetters.getName());
         }
     }
 
     /**
-     * Con {@code app.rabbitmq.queues.type=quorum}, que es como corre en OpenShift, las tres colas son quorum con su
+     * Con {@code app.rabbitmq.queues.type=quorum}, que es como corre en OpenShift, las cuatro colas son quorum con su
      * limite de entregas (5, o el que se diga) y sus DLQ tambien, sin limite; un limite por debajo de 1 no vale.
      */
     @Test
-    void withQuorumTheThreeQueuesCarryTheirDeliveryLimitAndTheirDeadLettersAreQuorumToo() {
+    void withQuorumTheFourQueuesCarryTheirDeliveryLimitAndTheirDeadLettersAreQuorumToo() {
         RabbitMqConfiguration topology = topology(new ConsumerQueueProperties(ConsumerQueueProperties.QueueType.QUORUM, null));
 
         for (org.springframework.amqp.core.Queue queue : List.of(topology.maintenanceQueue(), topology.fieldQueue(),
-                topology.masterDataQueue())) {
+                topology.masterDataQueue(), topology.usersQueue())) {
             assertEquals("quorum", queue.getArguments().get("x-queue-type"), queue.getName());
             assertEquals(ConsumerQueueProperties.DEFAULT_DELIVERY_LIMIT, queue.getArguments().get("x-delivery-limit"), queue.getName());
             assertEquals(queue.getName() + ".dlx", queue.getArguments().get(MaintenanceRabbitMqNames.ARG_DEAD_LETTER_EXCHANGE));
         }
         for (org.springframework.amqp.core.Queue deadLetters : List.of(topology.maintenanceDeadLetterQueue(),
-                topology.fieldDeadLetterQueue(), topology.masterDataDeadLetterQueue())) {
+                topology.fieldDeadLetterQueue(), topology.masterDataDeadLetterQueue(), topology.usersDeadLetterQueue())) {
             assertEquals(Map.of("x-queue-type", "quorum"), deadLetters.getArguments(), deadLetters.getName());
         }
         assertEquals(3, topology(new ConsumerQueueProperties(ConsumerQueueProperties.QueueType.QUORUM, 3))
                 .fieldQueue().getArguments().get("x-delivery-limit"));
         assertThrows(IllegalArgumentException.class, () -> new ConsumerQueueProperties(ConsumerQueueProperties.QueueType.QUORUM, 0));
+    }
+
+    /**
+     * Lo que le pasa a la cuenta de un usuario en mto-users entra por el mismo inbox con su emisor; mto-users
+     * publica sin outbox, asi que el mensaje no trae numero de secuencia. Lo de otro servicio, a la DLQ.
+     */
+    @Test
+    void aUserEventOfUsersReachesTheInboxAndOneFromAnotherServiceGoesToTheDeadLetterQueue() {
+        UsersEventConsumer users = new UsersEventConsumer(processor,
+                new MessagePayloadSignatureVerifier(new MessageSignatureProperties(null, MessageSignatureMode.OPTIONAL)));
+        IncomingEvent disabled = new IncomingEvent("user", UUID.randomUUID().toString(), "disabled", Map.of());
+
+        assertThrows(AmqpRejectAndDontRequeueException.class, () -> users.onUsersEvent(message("mto-maintenance", disabled), raw(null)));
+        assertThrows(AmqpRejectAndDontRequeueException.class, () -> users.onUsersEvent(
+                message("mto-users", new IncomingEvent("user", "u-1", null, Map.of())), raw(null)));
+        verify(processor, never()).process(any(), any());
+        users.onUsersEvent(message("mto-users", disabled), raw(null));
+        ArgumentCaptor<InboxMessageCommand> command = ArgumentCaptor.forClass(InboxMessageCommand.class);
+        verify(processor).process(command.capture(), any());
+        assertEquals("mto-users", command.getValue().sourceService());
+    }
+
+    /**
+     * La cola de los usuarios es de este servicio, atada al exchange de mto-users solo por lo que cambia la
+     * ficha de una persona (su usuario borrado, desactivado o activado) y con su descarte.
+     */
+    @Test
+    void theQueueOfTheUsersIsBoundOnlyToTheAccountEventsOfMtoUsersWithItsDeadLetter() {
+        RabbitMqConfiguration topology = topology();
+
+        org.springframework.amqp.core.Queue queue = topology.usersQueue();
+        assertEquals("mto.resources.users.queue", queue.getName());
+        assertEquals("mto.users.exchange", topology.usersExchange().getName());
+        List<org.springframework.amqp.core.Binding> bindings = topology.usersBindings(queue, topology.usersExchange())
+                .getDeclarablesByType(org.springframework.amqp.core.Binding.class);
+        assertEquals(List.of("mto.users.user.deleted", "mto.users.user.disabled", "mto.users.user.enabled"),
+                bindings.stream().map(org.springframework.amqp.core.Binding::getRoutingKey).toList());
+        assertTrue(bindings.stream().allMatch(binding -> "mto.users.exchange".equals(binding.getExchange())
+                && "mto.resources.users.queue".equals(binding.getDestination())));
+        assertEquals("mto.resources.users.queue.dlq", topology.usersDeadLetterQueue().getName());
+        org.springframework.amqp.core.Binding deadLetters = topology.usersDeadLetterBinding(topology.usersDeadLetterQueue(),
+                topology.usersDeadLetterExchange());
+        assertEquals("mto.resources.users.queue.dlx", deadLetters.getExchange());
+        assertEquals("mto.resources.users.queue.dlq", deadLetters.getRoutingKey());
+    }
+
+    /** Los tres ejemplos de mto-users copiados aqui, leidos con el conversor del canal: lo que lee el manejador. */
+    @Test
+    void theExamplesOfUsersAreReadByTheConverterOfTheChannel() throws IOException {
+        MessageConverter converter = topology().incomingEventMessageConverter(JsonMapper.builder().build());
+        for (String event : List.of("deleted", "disabled", "enabled")) {
+            MessageProperties properties = new MessageProperties();
+            properties.setInferredArgumentType(IncomingEventMessage.class);
+            byte[] body;
+            try (InputStream json = MessagingLayerTest.class.getResourceAsStream("/contracts/mto-users/user-" + event + ".json")) {
+                body = Objects.requireNonNull(json, event).readAllBytes();
+            }
+
+            IncomingEventMessage message = assertInstanceOf(IncomingEventMessage.class, converter.fromMessage(new Message(body, properties)));
+
+            assertEquals("mto-users", message.origin());
+            assertEquals("user", message.data().entityName());
+            assertEquals(event, message.data().eventName());
+            assertEquals(message.data().entityId(), message.data().values().get("targetUserId"));
+            assertEquals("ana.nueva", message.data().values().get("targetUsername"));
+        }
     }
 
     /** La cola de las posiciones es de este servicio, atada al exchange de telemetria de mto-field (no al de sus eventos) y con su descarte. */
@@ -305,7 +376,7 @@ class MessagingLayerTest {
     private static RabbitMqConfiguration topology(ConsumerQueueProperties queues) {
         return new RabbitMqConfiguration(new MaintenanceRabbitProperties(null, null, null, null, null, null),
                 new FieldRabbitProperties(null, null, null, null, null, null), new MasterDataRabbitProperties(null, null, null, null, null, null),
-                new ResourcesEventsProperties(null), queues);
+                new UsersRabbitProperties(null, null, null, null, null, null), new ResourcesEventsProperties(null), queues);
     }
 
     private static MasterDataChangedMessage masterDataMessage(String origin, MasterDataChangedEvent event) {

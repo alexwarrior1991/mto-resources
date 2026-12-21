@@ -7,7 +7,9 @@ import jakarta.validation.constraints.Size;
 /**
  * Modificacion de una persona: {@code PUT} (lo ausente no se toca) o {@code PATCH} merge-patch (ademas,
  * {@code null} vacia lo opcional). {@code active=false} desactiva, como el {@code DELETE}, y pide tambien
- * {@code resources-delete}.
+ * {@code resources-delete}. Un {@code username} nuevo se busca en Keycloak como en el alta (400
+ * {@code PER-001}, 503 {@code KCK-503}); vaciarlo vacia tambien su id y si esta activo. {@code keycloakUserId}
+ * se acepta y se ignora.
  *
  * <p>Ejemplo, {@code PATCH /people/{id}} con {@code application/merge-patch+json}:</p>
  * <pre>{@code

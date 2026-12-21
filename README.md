@@ -58,8 +58,11 @@ curl -X POST -H "Authorization: Bearer $CONFIG_TOKEN" \
 Everything is read from the environment; `.env.example` lists every variable with its default. The ones
 without a default: `DATABASE_URL`, `DATABASE_USERNAME`, `DATABASE_PASSWORD`, `KEYCLOAK_ISSUER_URI`,
 `KEYCLOAK_CLIENT_ID`, `KEYCLOAK_AUDIENCE` and, with RabbitMQ on, `SPRING_RABBITMQ_USERNAME`/`PASSWORD`.
-The discrepancy report reads Keycloak with `KEYCLOAK_SERVICE_CLIENT_SECRET` (the service account
-`mto-resources-svc`); without it, that report answers 503 `KCK-503` and everything else works.
+The discrepancy report, and setting the `username` of a person (it must be a user of the realm), read
+Keycloak with `KEYCLOAK_SERVICE_CLIENT_SECRET` (the service account `mto-resources-svc`); without it both
+answer 503 `KCK-503` and everything else works. What `mto-users` does to a user afterwards (deleted,
+disabled, enabled) arrives on this service's own queue `mto.resources.users.queue`
+(`APP_RABBITMQ_USERS_*`).
 Nothing waits for Keycloak or for a database connection longer than the gateway's 15 s
 (`docs/01-architecture.md`, *Calls to Keycloak and their deadlines*): the token request
 (`KEYCLOAK_TOKEN_CONNECT_TIMEOUT`/`KEYCLOAK_TOKEN_READ_TIMEOUT`, 2 s / 5 s), the JWK Set
@@ -67,7 +70,7 @@ Nothing waits for Keycloak or for a database connection longer than the gateway'
 (`APP_KEYCLOAK_ADMIN_REPORT_DEADLINE`, 12 s; `APP_KEYCLOAK_ADMIN_MAX_PAGES`, 50) and the pool
 (`DATABASE_POOL_CONNECTION_TIMEOUT`, 10000 ms, then 503 `APP-503`). Opening the connection to the broker
 has its deadline too (`SPRING_RABBITMQ_CONNECTION_TIMEOUT`, 5 s instead of the RabbitMQ client's 60 s).
-`APP_RABBITMQ_QUEUES_TYPE=quorum` declares the three queues it consumes and their DLQs as quorum, for a
+`APP_RABBITMQ_QUEUES_TYPE=quorum` declares the four queues it consumes and their DLQs as quorum, for a
 RabbitMQ cluster as on OpenShift (`classic` by default; an existing queue has to be deleted to change
 type; `APP_RABBITMQ_QUEUES_DELIVERY_LIMIT`, `5`, the unacknowledged deliveries before the DLQ).
 

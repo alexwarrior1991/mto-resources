@@ -12,7 +12,7 @@ import java.util.UUID;
  * <p>Ejemplo, {@code GET /people/{id}}:</p>
  * <pre>{@code
  * {"id": "…", "code": "PER-000003", "firstName": "Yossi", "lastName": "Cohen", "fullName": "Yossi Cohen",
- *  "username": "equipo.jefe", "category": "TEAM_LEADER", "employer": "OWN", "active": true, "version": 0, "audit": {…}}
+ *  "username": "equipo.jefe", "keycloakUserId": "6f1b1c8e-…", "userEnabled": true, "category": "TEAM_LEADER", "employer": "OWN", "active": true, "version": 0, "audit": {…}}
  * }</pre>
  */
 public record PersonResponse(
@@ -24,6 +24,7 @@ public record PersonResponse(
         String fullName,
         String username,
         String keycloakUserId,
+        Boolean userEnabled,
         PersonCategory category,
         PersonEmployer employer,
         String company,

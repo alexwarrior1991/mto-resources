@@ -44,8 +44,8 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
 /**
- * La lectura de la Admin API de Keycloak del informe de discrepancias, contra un servidor simulado: las
- * paginas, un rol que no existe y lo que convierte en {@code KCK-503}. La cuenta de servicio y su token son
+ * La lectura de la Admin API de Keycloak (el informe de discrepancias y el usuario de una persona), contra un
+ * servidor simulado: las paginas, un rol o un usuario que no existe y lo que convierte en {@code KCK-503}. La cuenta de servicio y su token son
  * los de Spring Security, que ya prueba el proyecto.
  */
 class KeycloakClientTest {
@@ -114,6 +114,58 @@ class KeycloakClientTest {
 
         assertTrue(tooMany.getMessage().contains("more than 2 pages"), tooMany.getMessage());
         cappedServer.verify();
+    }
+
+    /**
+     * El usuario de una persona se busca por su nombre exacto: Keycloak lo devuelve como esta (activo o no), el
+     * que solo se parece no vale, y el que no existe es «no existe», no un error. Cualquier otra respuesta es
+     * {@code KCK-503}: sin Keycloak no se da por bueno ningun usuario.
+     */
+    @Test
+    void aUserIsLookedUpByItsExactUsernameAndOneThatDoesNotExistIsNotAnError() {
+        server.expect(requestTo(ADMIN + "/users?username=ana.nueva&exact=true&briefRepresentation=true"))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("[{\"id\":\"id-ana\",\"username\":\"ana.nueva\",\"enabled\":false,\"email\":\"ignored\"}]",
+                        MediaType.APPLICATION_JSON));
+        server.expect(requestTo(ADMIN + "/users?username=nobody&exact=true&briefRepresentation=true"))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        server.expect(requestTo(ADMIN + "/users?username=ana&exact=true&briefRepresentation=true"))
+                .andRespond(withSuccess("[{\"id\":\"id-ana\",\"username\":\"ana.nueva\",\"enabled\":true}]", MediaType.APPLICATION_JSON));
+        server.expect(requestTo(ADMIN + "/users?username=ana.nueva&exact=true&briefRepresentation=true"))
+                .andRespond(withServerError());
+
+        KeycloakDirectory.DirectoryUser found = directory.findUserByUsername("ana.nueva").orElseThrow();
+        assertEquals("id-ana", found.id());
+        assertEquals("ana.nueva", found.username());
+        assertEquals(Boolean.FALSE, found.enabled());
+        assertTrue(directory.findUserByUsername("nobody").isEmpty());
+        assertTrue(directory.findUserByUsername("ana").isEmpty(), "Another user that only looks like it is not that user");
+        assertThrows(KeycloakUnavailableException.class, () -> directory.findUserByUsername("ana.nueva"));
+        server.verify();
+
+        RestClientKeycloakDirectory off = new RestClientKeycloakDirectory(RestClient.builder().baseUrl(ADMIN).build(), false, 50);
+        assertThrows(KeycloakUnavailableException.class, () -> off.findUserByUsername("ana.nueva"));
+    }
+
+    /** Los usuarios del realm, para el informe, paginados como los de un perfil y con el mismo tope. */
+    @Test
+    void theUsersOfTheRealmArePagedUntilAShortPageWithTheSameCap() {
+        server.expect(requestTo(ADMIN + "/users?first=0&max=100&briefRepresentation=true"))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess(users(0, 100), MediaType.APPLICATION_JSON));
+        server.expect(requestTo(ADMIN + "/users?first=100&max=100&briefRepresentation=true"))
+                .andRespond(withSuccess(users(100, 2), MediaType.APPLICATION_JSON));
+
+        assertEquals(102, directory.users().size());
+        server.verify();
+
+        RestClient.Builder capped = RestClient.builder().baseUrl(ADMIN);
+        MockRestServiceServer cappedServer = MockRestServiceServer.bindTo(capped).build();
+        cappedServer.expect(requestTo(ADMIN + "/users?first=0&max=100&briefRepresentation=true"))
+                .andRespond(withSuccess(users(0, 100), MediaType.APPLICATION_JSON));
+        KeycloakUnavailableException tooMany = assertThrows(KeycloakUnavailableException.class,
+                () -> new RestClientKeycloakDirectory(capped.build(), true, 1).users());
+        assertTrue(tooMany.getMessage().contains("more than 1 pages"), tooMany.getMessage());
     }
 
     /**

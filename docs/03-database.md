@@ -25,15 +25,18 @@ columns without a foreign key.
 | `V10` | Empties the driver qualification `V8` (or the default of then) gave to a model that is not self-propelled: `RR-OPERATOR` on a road-rail one, the licence on a road one; another value chosen by hand stays |
 | `V13` | `background_operation.abandoned_at`: when an operation was given up for abandoned, kept if its work ended afterwards |
 | `V14` | `idx_<table>_aud_id_rev` `(id, rev)` on the nine `_aud` twins: the history of a row filters by `id`, and their primary key leads with `rev` |
+| `V15` | `person.user_enabled` (and its `_aud`): whether the Keycloak user of a person can sign in. Null for a person without user and for the usernames of before, which nobody verified |
+| `V16` | `team_vehicle` and its `_aud` (with its `idx_team_vehicle_aud_id_rev`): the vehicles of a team. Backfilled from `organization_unit.default_vehicle_id` (each as the main one, with a `BASELINE` revision); nothing existing is changed or removed |
 
 ## People and organization (`V5`)
 
 | Table | Key columns | Constraints and indexes |
 |---|---|---|
-| `person` | `code` (`PER-%06d` from `person_code_seq`), `employee_number`, `first_name`, `last_name`, `username`, `keycloak_user_id`, `category`, `employer`, `company`, `phone`, `active`, `version` | `code` unique; partial unique indexes on `employee_number`, `lower(username)` and `keycloak_user_id`; a subcontractor has a company |
+| `person` | `code` (`PER-%06d` from `person_code_seq`), `employee_number`, `first_name`, `last_name`, `username`, `keycloak_user_id`, `user_enabled` (`V15`), `category`, `employer`, `company`, `phone`, `active`, `version` | `code` unique; partial unique indexes on `employee_number`, `lower(username)` and `keycloak_user_id`; a subcontractor has a company |
 | `organization_unit` | `code` (upper case, 16 chars), `name`, `kind`, `discipline`, `parent_id`, `head_person_id`, `default_vehicle_id`, `active`, `version` | `code` unique and upper; only a project has no parent and no discipline; a team has a head; only a team has a default vehicle; **one active team per head** (`uq_organization_unit_active_team_head`, partial) |
 | `organization_unit_execution_package` | `unit_id`, `execution_package_id` | the EPs of a unit (an `@ElementCollection`, audited with its `_aud`) |
 | `team_member` | `team_id`, `person_id`, `joined_on`, `left_on` | `left_on >= joined_on`; **one open team per person** (`uq_team_member_open_person`, partial on `left_on IS NULL`) |
+| `team_vehicle` (`V16`) | `team_id`, `vehicle_id`, `main` | unique `(team_id, vehicle_id)`; **one main vehicle per team** (`uq_team_vehicle_main`, partial on `main`); `idx_team_vehicle_vehicle`. `organization_unit.default_vehicle_id` is kept equal to the main one by the service |
 
 Enums: `person_category` (`WORKER`, `TEAM_LEADER`, `SUPERVISOR`, `CHIEF_SUPERVISOR`,
 `CHIEF_MAINTENANCE`, `CHIEF_CONSTRUCTION`, `PROJECT_MANAGER`), `person_employer`,
@@ -41,7 +44,9 @@ Enums: `person_category` (`WORKER`, `TEAM_LEADER`, `SUPERVISOR`, `CHIEF_SUPERVIS
 
 The crew limits (2 to 6 linemen) are counted by the service with the team row locked
 (`SELECT ... FOR UPDATE`), not by a constraint: a team is allowed to be below 2 for the instant of a
-`PUT /members` inside its transaction.
+`PUT /members` inside its transaction. That a vehicle works with one **active** team is decided by the
+service too, with the vehicle rows locked: whether a team is active is on another table, and the rows of a
+deactivated team stay, so no partial index can say it.
 
 "A person leads one active team or is an open lineman of one, never both" is not a constraint either:
 each role has its partial unique index, the two together have none, and the two teams are different rows.

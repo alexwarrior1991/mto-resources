@@ -11,6 +11,7 @@ import com.alejandro.mtoresources.application.dto.organization.TeamMemberLeaveRe
 import com.alejandro.mtoresources.application.dto.organization.TeamMemberRequest;
 import com.alejandro.mtoresources.application.dto.organization.TeamMemberResponse;
 import com.alejandro.mtoresources.application.dto.organization.TeamMembersRequest;
+import com.alejandro.mtoresources.application.dto.organization.TeamVehicleSummary;
 import com.alejandro.mtoresources.application.exception.DuplicateCodeException;
 import com.alejandro.mtoresources.application.exception.FleetRuleException;
 import com.alejandro.mtoresources.application.exception.NotFoundException;
@@ -29,10 +30,12 @@ import com.alejandro.mtoresources.infrastructure.persistence.entity.Organization
 import com.alejandro.mtoresources.infrastructure.persistence.entity.OrganizationUnitKind;
 import com.alejandro.mtoresources.infrastructure.persistence.entity.Person;
 import com.alejandro.mtoresources.infrastructure.persistence.entity.TeamMember;
+import com.alejandro.mtoresources.infrastructure.persistence.entity.TeamVehicle;
 import com.alejandro.mtoresources.infrastructure.persistence.entity.Vehicle;
 import com.alejandro.mtoresources.infrastructure.persistence.entity.WorkDiscipline;
 import com.alejandro.mtoresources.infrastructure.persistence.repository.OrganizationUnitRepository;
 import com.alejandro.mtoresources.infrastructure.persistence.repository.TeamMemberRepository;
+import com.alejandro.mtoresources.infrastructure.persistence.repository.TeamVehicleRepository;
 import com.alejandro.mtoresources.infrastructure.persistence.specification.OrganizationUnitSpecification;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Pageable;
@@ -50,6 +53,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
@@ -58,10 +62,11 @@ import java.util.UUID;
 @RequiredArgsConstructor
 class OrganizationUnitServiceImpl implements OrganizationUnitService {
 
-    private static final Set<String> CLEARABLE = Set.of("headPersonId", "executionPackageIds", "defaultVehicleId");
+    private static final Set<String> CLEARABLE = Set.of("headPersonId", "executionPackageIds", "defaultVehicleId", "vehicleIds");
 
     private final OrganizationUnitRepository repository;
     private final TeamMemberRepository memberRepository;
+    private final TeamVehicleRepository vehicleRepository;
     private final OrganizationLookups lookups;
     private final OrganizationUnitMapper mapper;
     private final PersonMapper personMapper;
@@ -103,6 +108,18 @@ class OrganizationUnitServiceImpl implements OrganizationUnitService {
             throw new ValidationException("Only a team has linemen; a " + label(kind) + " has a head and the units under it");
         }
 
+        // Y al final los vehiculos, con sus filas bloqueadas: un vehiculo es de un solo equipo activo.
+        Set<UUID> vehicleIds = requestedVehicles(request.vehicleIds(), request.defaultVehicleId());
+        if (!team && !vehicleIds.isEmpty()) {
+            throw new ValidationException("Only a team has vehicles");
+        }
+        if (team && vehicleIds.isEmpty()) {
+            throw new ValidationException("A team is created with at least one vehicle (vehicleIds, or defaultVehicleId): "
+                    + "a team works in a vehicle");
+        }
+        List<Vehicle> vehicles = teamVehicles("Team " + code, vehicleIds, null, true);
+        Vehicle main = mainVehicle(vehicles, request.defaultVehicleId(), null);
+
         OrganizationUnit unit = OrganizationUnit.builder()
                 .code(code)
                 .name(PatchRules.requireText(request.name(), "name"))
@@ -110,7 +127,7 @@ class OrganizationUnitServiceImpl implements OrganizationUnitService {
                 .discipline(discipline)
                 .parent(parent)
                 .head(head)
-                .defaultVehicle(defaultVehicle(kind, request.defaultVehicleId()))
+                .defaultVehicle(main)
                 .executionPackageIds(new LinkedHashSet<>(request.executionPackageIds() == null ? Set.of() : request.executionPackageIds()))
                 .build();
         OrganizationUnit saved = repository.save(unit);
@@ -118,6 +135,9 @@ class OrganizationUnitServiceImpl implements OrganizationUnitService {
         LocalDate joinedOn = request.joinedOn() == null ? LocalDate.now(clock) : request.joinedOn();
         for (Person member : members) {
             memberRepository.save(TeamMember.builder().team(saved).person(member).joinedOn(joinedOn).build());
+        }
+        for (Vehicle vehicle : vehicles) {
+            vehicleRepository.save(TeamVehicle.builder().team(saved).vehicle(vehicle).main(vehicle == main).build());
         }
         if (team) {
             lookups.publishTeams(List.of(saved), ResourcesEvents.CREATED);
@@ -194,14 +214,11 @@ class OrganizationUnitServiceImpl implements OrganizationUnitService {
                 unit.getExecutionPackageIds().addAll(new TreeSet<>(values.executionPackageIds()));
             }
         }
-        if (patch.clears("defaultVehicleId")) {
-            unit.setDefaultVehicle(null);
-        } else if (values.defaultVehicleId() != null) {
-            unit.setDefaultVehicle(defaultVehicle(unit.getKind(), values.defaultVehicleId()));
-        }
         if (reactivating) {
             reactivate(unit, values);
         }
+        // Lo ultimo, los vehiculos: sus filas se bloquean despues de las unidades y de las personas.
+        writeVehicles(unit, patch, teamReturns);
 
         OrganizationUnit saved = repository.saveAndFlush(unit);
         lookups.publishActiveTeamsUpdated(teams);
@@ -230,6 +247,149 @@ class OrganizationUnitServiceImpl implements OrganizationUnitService {
             }
         }
         unit.setActive(true);
+    }
+
+    // --------------------------------------------------------------------------- vehiculos
+
+    /**
+     * Los vehiculos que dice una peticion: {@code vehicleIds} entero, o solo {@code defaultVehicleId}, que es
+     * entonces el unico. Si vienen los dos, el principal esta entre los del conjunto.
+     */
+    private static Set<UUID> requestedVehicles(Set<UUID> vehicleIds, UUID defaultVehicleId) {
+        Set<UUID> ids = new LinkedHashSet<>();
+        if (vehicleIds != null) {
+            vehicleIds.stream().filter(Objects::nonNull).forEach(ids::add);
+            if (defaultVehicleId != null && !ids.contains(defaultVehicleId)) {
+                throw new ValidationException("defaultVehicleId is the main vehicle of the team: it is one of its vehicleIds");
+            }
+        } else if (defaultVehicleId != null) {
+            ids.add(defaultVehicleId);
+        }
+        return ids;
+    }
+
+    /**
+     * Los vehiculos que se dan a un equipo, con sus filas bloqueadas y comprobados: existen, no estan
+     * retirados y, si el equipo esta (o va a estar) activo, no son de otro equipo activo. Devueltos por codigo.
+     */
+    private List<Vehicle> teamVehicles(String team, Collection<UUID> vehicleIds, UUID teamId, boolean teamActive) {
+        if (vehicleIds.isEmpty()) {
+            return List.of();
+        }
+        lookups.lockVehicles(vehicleIds);
+        List<Vehicle> vehicles = new ArrayList<>();
+        for (UUID vehicleId : vehicleIds) {
+            Vehicle vehicle = lookups.vehicle(vehicleId);
+            if (!Boolean.TRUE.equals(vehicle.getActive())) {
+                throw new FleetRuleException("Vehicle " + vehicle.getCode() + " is retired: it is no team's vehicle");
+            }
+            vehicles.add(vehicle);
+        }
+        if (teamActive) {
+            // Con un id que no es de ningun equipo cuando este aun no tiene fila.
+            vehicleRepository.findInOtherActiveTeams(vehicleIds, teamId == null ? new UUID(0L, 0L) : teamId).stream().findFirst()
+                    .ifPresent(taken -> {
+                        throw new OrganizationRuleException("Vehicle " + taken.getVehicle().getCode() + " is a vehicle of team "
+                                + taken.getTeam().getCode() + ": a vehicle works with one team at a time; take it out of "
+                                + taken.getTeam().getCode() + " first (" + team + ")");
+                    });
+        }
+        vehicles.sort(Comparator.comparing(Vehicle::getCode));
+        return vehicles;
+    }
+
+    /** El principal: el que se dice; si no, el que ya lo era si sigue en el equipo; si no, el primero por codigo. */
+    private static Vehicle mainVehicle(List<Vehicle> vehicles, UUID requestedId, UUID currentMainId) {
+        if (vehicles.isEmpty()) {
+            return null;
+        }
+        for (UUID wanted : new UUID[] {requestedId, currentMainId}) {
+            for (Vehicle vehicle : vehicles) {
+                if (vehicle.getId().equals(wanted)) {
+                    return vehicle;
+                }
+            }
+        }
+        return vehicles.getFirst();
+    }
+
+    /**
+     * Lo que un PUT o un PATCH dice de los vehiculos de un equipo. Con {@code vehicleIds}, ese es el
+     * conjunto; solo con {@code defaultVehicleId}, como los clientes de antes: si ya es del equipo pasa a ser
+     * el principal, y si no, es su unico vehiculo. Se sustituyen, no se vacian: un equipo trabaja en un
+     * vehiculo (el que nunca tuvo ninguno, de antes de esta regla, sigue asi mientras no se le de).
+     *
+     * <p>Solo se comprueban los que entran: los que ya estaban no se vuelven a mirar, salvo cuando el equipo
+     * vuelve ({@code teamReturns}), que es cuando sus filas vuelven a contar: entonces todos.</p>
+     */
+    private void writeVehicles(OrganizationUnit unit, MergePatch<OrganizationUnitUpdateRequest> patch, boolean teamReturns) {
+        OrganizationUnitUpdateRequest values = patch.values();
+        boolean clears = patch.clears("vehicleIds") || patch.clears("defaultVehicleId")
+                || (values.vehicleIds() != null && values.vehicleIds().isEmpty());
+        boolean written = values.vehicleIds() != null || values.defaultVehicleId() != null || clears;
+        if (!written && !teamReturns) {
+            return;
+        }
+        if (!unit.isTeam()) {
+            if (values.defaultVehicleId() != null || (values.vehicleIds() != null && !values.vehicleIds().isEmpty())) {
+                throw new ValidationException("Only a team has vehicles");
+            }
+            return;
+        }
+        List<TeamVehicle> current = vehicleRepository.findByTeam(unit.getId());
+        Map<UUID, TeamVehicle> currentById = new HashMap<>();
+        current.forEach(row -> currentById.put(row.getVehicle().getId(), row));
+        UUID currentMainId = current.stream().filter(TeamVehicle::isMain).map(row -> row.getVehicle().getId()).findFirst().orElse(null);
+
+        Set<UUID> wanted;
+        if (values.vehicleIds() != null && (!values.vehicleIds().isEmpty() || values.defaultVehicleId() != null)) {
+            wanted = requestedVehicles(values.vehicleIds(), values.defaultVehicleId());
+        } else if (values.defaultVehicleId() != null && values.vehicleIds() == null) {
+            wanted = currentById.containsKey(values.defaultVehicleId()) ? new LinkedHashSet<>(currentById.keySet())
+                    : requestedVehicles(null, values.defaultVehicleId());
+        } else if (clears) {
+            if (!current.isEmpty()) {
+                throw new ValidationException("A team works in at least one vehicle: replace its vehicles, do not empty them");
+            }
+            return;
+        } else {
+            wanted = new LinkedHashSet<>(currentById.keySet());
+        }
+
+        String label = "Team " + unit.getCode();
+        boolean active = Boolean.TRUE.equals(unit.getActive());
+        Set<UUID> entering = new LinkedHashSet<>(wanted);
+        if (!teamReturns) {
+            entering.removeAll(currentById.keySet());
+        }
+        teamVehicles(label, entering, unit.getId(), active);
+        List<Vehicle> vehicles = new ArrayList<>();
+        wanted.forEach(vehicleId -> vehicles.add(currentById.containsKey(vehicleId) ? currentById.get(vehicleId).getVehicle()
+                : lookups.vehicle(vehicleId)));
+        vehicles.sort(Comparator.comparing(Vehicle::getCode));
+        Vehicle main = mainVehicle(vehicles, values.defaultVehicleId(), currentMainId);
+
+        // Primero lo que sale y el principal de antes; despues lo que entra y el de ahora: el indice unico
+        // del principal (uno por equipo) se comprueba sentencia a sentencia.
+        for (TeamVehicle row : current) {
+            UUID vehicleId = row.getVehicle().getId();
+            if (!wanted.contains(vehicleId)) {
+                vehicleRepository.delete(row);
+            } else if (row.isMain() && !vehicleId.equals(main.getId())) {
+                row.setMain(false);
+            }
+        }
+        vehicleRepository.flush();
+        for (Vehicle vehicle : vehicles) {
+            TeamVehicle row = currentById.get(vehicle.getId());
+            if (row == null) {
+                vehicleRepository.save(TeamVehicle.builder().team(unit).vehicle(vehicle).main(vehicle == main).build());
+            } else if (vehicle == main && !row.isMain()) {
+                row.setMain(true);
+            }
+        }
+        vehicleRepository.flush();
+        unit.setDefaultVehicle(main);
     }
 
     private void moveUnder(OrganizationUnit unit, OrganizationUnit parent) {
@@ -509,10 +669,18 @@ class OrganizationUnitServiceImpl implements OrganizationUnitService {
         return discipline;
     }
 
-    /** Quien dirige: activo, de la categoria del nivel y, en un equipo, sin otro equipo. Con su fila bloqueada. */
+    /**
+     * Quien dirige: activo, con usuario, de la categoria del nivel y, en un equipo, sin otro equipo. Con su
+     * fila bloqueada. Es la regla de quien se pone desde ahora (un alta, un jefe nuevo, un equipo que
+     * vuelve): un jefe de antes sin usuario sigue donde estaba.
+     */
     private void requireHead(OrganizationUnitKind kind, WorkDiscipline discipline, Person head, UUID unitId) {
         if (!Boolean.TRUE.equals(head.getActive())) {
             throw new OrganizationRuleException(head.fullName() + " is deactivated");
+        }
+        if (head.getUsername() == null) {
+            throw new OrganizationRuleException(head.fullName() + " has no user: whoever leads a unit signs in to the applications; "
+                    + "give their record its Keycloak user (username) first");
         }
         OrganizationRules.headViolation(kind, discipline, head.getCategory()).ifPresent(reason -> {
             throw new OrganizationRuleException(reason);
@@ -532,20 +700,6 @@ class OrganizationUnitServiceImpl implements OrganizationUnitService {
             String where = membership.getTeam().getId().equals(unitId) ? "this team" : "team " + membership.getTeam().getCode();
             throw new OrganizationRuleException(head.fullName() + " is a lineman of " + where + ": take them out of it first");
         });
-    }
-
-    private Vehicle defaultVehicle(OrganizationUnitKind kind, UUID vehicleId) {
-        if (vehicleId == null) {
-            return null;
-        }
-        if (kind != OrganizationUnitKind.TEAM) {
-            throw new ValidationException("Only a team has a default vehicle");
-        }
-        Vehicle vehicle = lookups.vehicle(vehicleId);
-        if (!Boolean.TRUE.equals(vehicle.getActive())) {
-            throw new FleetRuleException("Vehicle " + vehicle.getCode() + " is retired: it is nobody's default vehicle");
-        }
-        return vehicle;
     }
 
     private static void requireTeam(OrganizationUnit unit) {
@@ -571,9 +725,14 @@ class OrganizationUnitServiceImpl implements OrganizationUnitService {
 
     private OrganizationUnitResponse toResponse(OrganizationUnit unit) {
         List<TeamMemberResponse> members = null;
+        List<TeamVehicleSummary> vehicles = null;
         Integer linemen = null;
         Boolean complete = null;
         if (unit.isTeam()) {
+            vehicles = vehicleRepository.findByTeam(unit.getId()).stream()
+                    .map(row -> new TeamVehicleSummary(row.getVehicle().getId(), row.getVehicle().getCode(), row.getVehicle().getName(),
+                            row.isMain()))
+                    .toList();
             members = memberRepository.findOpenByTeam(unit.getId()).stream().map(mapper::toMemberResponse).toList();
             linemen = members.size();
             complete = Boolean.TRUE.equals(unit.getActive())
@@ -581,16 +740,16 @@ class OrganizationUnitServiceImpl implements OrganizationUnitService {
         }
         Person supervisor = OrganizationLookups.nearest(unit, OrganizationUnitKind.SUPERVISION).map(OrganizationUnit::getHead).orElse(null);
         Person chief = OrganizationLookups.nearest(unit, OrganizationUnitKind.CHIEF_SUPERVISION).map(OrganizationUnit::getHead).orElse(null);
-        return response(unit, members, linemen, complete, supervisor, chief);
+        return response(unit, members, vehicles, linemen, complete, supervisor, chief);
     }
 
-    /** Una revision cuenta la unidad como era; sus linemen tienen su propio historial ({@code /members?includeFormer}). */
+    /** Una revision cuenta la unidad como era; sus linemen tienen su propio historial ({@code /members?includeFormer}), y sus vehiculos, el de Envers de sus filas. */
     private OrganizationUnitResponse toRevisionResponse(OrganizationUnit unit) {
-        return response(unit, null, null, null, null, null);
+        return response(unit, null, null, null, null, null, null);
     }
 
-    private OrganizationUnitResponse response(OrganizationUnit unit, List<TeamMemberResponse> members, Integer linemen, Boolean complete,
-                                              Person supervisor, Person chief) {
+    private OrganizationUnitResponse response(OrganizationUnit unit, List<TeamMemberResponse> members, List<TeamVehicleSummary> vehicles,
+                                              Integer linemen, Boolean complete, Person supervisor, Person chief) {
         return new OrganizationUnitResponse(
                 unit.getId(),
                 unit.getCode(),
@@ -601,6 +760,7 @@ class OrganizationUnitServiceImpl implements OrganizationUnitService {
                 unit.getHead() == null ? null : personMapper.toSummary(unit.getHead()),
                 new TreeSet<>(unit.getExecutionPackageIds()),
                 FleetResponses.summary(unit.getDefaultVehicle()),
+                vehicles,
                 members,
                 linemen,
                 complete,

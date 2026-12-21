@@ -16,8 +16,8 @@ publisher confirms. With `app.rabbitmq.enabled=false` the publisher is the `NoOp
 
 | Event | `values` |
 |---|---|
-| `person.created`, `person.updated`, `person.deactivated` | `code`, `firstName`, `lastName`, `fullName`, `username`, `employeeNumber`, `category`, `employer`, `company`, `active`, `version`, `republished`, `qualifications` (all of them, the expired ones too, by `code`: `{code, kind, drivingLicence, expiresOn}`, `expiresOn` null when it does not expire), `unavailable` (`[{from, to}]`, the periods of their absences that end today or later, both dates included; never their kind). Never the phone. |
-| `team.created`, `team.updated`, `team.deactivated` | `code`, `name`, `discipline`, `active`, `parentId`, `departmentId`, `executionPackageIds`, `defaultVehicle {id, code}`, `leader`, `supervisor` (head of the nearest supervision above), `chiefSupervisor`, `members` (each person as `{personId, code, fullName, username, category}`), `linemen`, `version`, `republished` |
+| `person.created`, `person.updated`, `person.deactivated` | `code`, `firstName`, `lastName`, `fullName`, `username`, `userId` (the id of their Keycloak user, the `sub` of their token; null without user or for a username of before `V15` not yet linked), `userEnabled` (whether that user can sign in; null when unknown), `employeeNumber`, `category`, `employer`, `company`, `active`, `version`, `republished`, `qualifications` (all of them, the expired ones too, by `code`: `{code, kind, drivingLicence, expiresOn}`, `expiresOn` null when it does not expire), `unavailable` (`[{from, to}]`, the periods of their absences that end today or later, both dates included; never their kind). Never the phone. |
+| `team.created`, `team.updated`, `team.deactivated` | `code`, `name`, `discipline`, `active`, `parentId`, `departmentId`, `executionPackageIds`, `defaultVehicle {id, code}` (the main one), `vehicles` (`[{id, code, main}]`, all its vehicles by code, `V16`; empty for a team of before without any), `leader`, `supervisor` (head of the nearest supervision above), `chiefSupervisor`, `members` (each person as `{personId, code, fullName, username, userId, category}`; the same in the `leader` of an expiry warning), `linemen`, `version`, `republished` |
 | `vehicle.created`, `vehicle.updated`, `vehicle.deactivated` | `code`, `name`, `type {id, code, name, mobility, category, selfPropelled, portable, seats, railGearType, transportModeAuthorised, capabilities, requiredDriverQualification}` (the code of the qualification its driver needs, or null), `registrationPlate`, `railVehicleNumber`, `operationalStatus`, `available`, `active`, `version`, `availabilityChanged`, `republished`, `documents` (all of them, the expired ones too, by `kind`: `{kind, reference, expiresOn}`), `unavailable` (`[{from, to}]`, the repairs that immobilise it, planned or open, that end today or later; `to` null without a known end) |
 
 | `instrument.created`, `instrument.updated`, `instrument.deactivated` | `code`, `name`, `kind`, `serialNumber`, `calibratedOn`, `calibrationExpiresOn`, `active`, `version`, `republished`. `deactivated` once, when it is retired; a change to a retired one is `updated` |
@@ -44,7 +44,8 @@ example in the same commit (`MESSAGING_EXAMPLES_WRITE=true` regenerates them).
   exception are the expiry warnings, whose `operationId` is derived from what they tell
   (`UUID.nameUUIDFromBytes("<entity>:<event>:<id>:<expiresOn>")`, `ResourcesEvents.expiryOperationId`):
   two passes that both published leave one in the inbox.
-- **What republishes what**: a person's name, username, category or code → their teams; the head or the
+- **What republishes what**: a person's name, username, user id, category or code → their teams (also when
+  it is `mto-users` that says the user was deleted); the vehicles of a team → that team; the head or the
   parent of a unit → every team under it; the linemen of a team → that team; a vehicle model → its
   vehicles; a qualification of a person (given, changed or removed) → that person, `person.updated` with
   the whole list (the person row is locked first, so the last event of a person carries every
@@ -122,7 +123,7 @@ stop the heartbeat of the background operations.
 
 ## The queues it consumes: classic or quorum
 
-The three queues below (shifts, positions, track access points) and their DLQs are of the type
+The four queues below (shifts, positions, track access points, user accounts) and their DLQs are of the type
 `app.rabbitmq.queues.type` says (`ConsumerQueueProperties`): `classic` by default and locally (one broker
 node), `quorum` where RabbitMQ runs as a cluster, as on OpenShift (`APP_RABBITMQ_QUEUES_TYPE=quorum`), so
 that a queue survives the loss of a node. With `classic` they are declared exactly as before, without
@@ -136,7 +137,7 @@ queue means deleting it first (stop the consumer, let it drain, delete, redeploy
 
 ## The inbox forgets
 
-The three consumers below share one idempotent inbox (`inbox_message`, unique `(message_id,
+The four consumers below share one idempotent inbox (`inbox_message`, unique `(message_id,
 source_service)`), and without a purge it only grows: a row per consumed event with its JSON, one per
 field position. `InboxPurgeService` (`configuration/inbox`, `app.inbox.*`; the piece of `mto-maintenance`
 with the same names) deletes once a day (`app.inbox.purge.cron`, 03:43, on the pool of
@@ -155,6 +156,7 @@ finds no row. What makes that harmless is not the inbox but what each source car
 | `mto-configuration` (track access points) | the `sequenceNumber` watermark inside the upsert and the deactivation of `TrackAccessPointRepository`: an older change is not written. A message without a sequence applies, as before the purge |
 | `mto-maintenance` (shifts) | `VehicleLocationService.record` records a location of a vehicle once per `(source_reference, observed_at)` (the shift and its `actualStart`/`actualEnd`), and `VehiclePositionRepository.moveTo` only moves a position to a later `observed_at`; a closing whose vehicle was moved by something else afterwards is skipped. A cancelled shift carries no `actualEnd`, so its repetition would record the same parking again with the time of the repetition, only while the vehicle is still where that shift left it |
 | `mto-field` (positions) | the same `record` and `moveTo` with the position's `observedAt`, and a position of a shift that already left the track is ignored |
+| `mto-users` (user accounts) | nothing is needed: each event leaves a state (`userEnabled` true or false, or no user), it does not add, so the same one applied twice changes nothing and publishes nothing. `mto-users` has no outbox and no sequence, so two different events that arrive in the other order leave the older state: the discrepancy report (`withoutActiveUser`) is what says so |
 
 `vehicle_location_event` is not purged: it is the history of where every vehicle was.
 
@@ -240,3 +242,31 @@ points from `mto-configuration` (`POST /api/v1/configuration/master-data/republi
 optionally `&trackId=`; `entity=all` includes them). The republication arrives as `UPDATED` and is applied
 like any other.
 
+## Consumed: the user accounts of `mto-users`
+
+Queue `mto.resources.users.queue` (declared here, with its DLX `...queue.dlx` and DLQ `...queue.dlq`),
+bound to `mto.users.exchange` with `mto.users.user.deleted`, `mto.users.user.disabled` and
+`mto.users.user.enabled` only (`app.rabbitmq.users.*`; the listener off with
+`app.rabbitmq.users.listener-enabled=false`): what else `mto-users` tells (roles, profiles, passwords,
+sessions) changes nothing here. `mto-users` publishes without `mandatory` and best effort, so the queue
+need not exist before it does; what it lost, or published before this queue existed, shows in the
+discrepancy report. The consumer (`UsersEventConsumer`) checks the signature, that the envelope comes from
+`mto-users` and has `data`, `entityName` and `eventName`, and passes it through the common inbox
+(`source_service = mto-users`, the `operationId` as its key; no sequence number) and dispatcher to
+`UserAccountEventHandler`.
+
+`values` carries `targetUserId` and `targetUsername`. The person is the one with that `keycloakUserId`
+or, if none, the one with that username (case-insensitive) who is not linked to another user (a username
+of before `V15`; `disabled`/`enabled` then link it). `deleted` empties `username`, `keycloakUserId` and
+`userEnabled` (the record stays, and so does whoever leads a unit); `disabled` and `enabled` set
+`userEnabled`. A user that is nobody's here is ignored. The write locks the teams that name the person
+and then the person (the order of the service), leaves its Envers revision (`MESSAGING`) and publishes
+`person.updated`, and `team.updated` of their active teams when what a team tells of them changed (the
+user deleted). **The writes are idempotent by nature** (they leave a state), which is why forgetting the
+inbox row is harmless.
+
+`mto-users` versions no example of these three events (only `user-created` and `profile-assigned`): the
+ones in `src/test/resources/contracts/mto-users/` were written here in its envelope, with the names of
+`UsersEventNames` and the `values` of `AdminAuditLog` there. `MessagingLayerTest` reads them with the
+channel's converter and `BusinessLayerTest` passes them through the real dispatcher and handler; when
+`mto-users` versions them, they are copied over these.

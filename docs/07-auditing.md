@@ -12,9 +12,10 @@ Two layers, answering different questions, both resolving the actor through `Aud
 
 | Entity | Notes |
 |---|---|
-| `Person` | |
+| `Person` | also what `mto-users` changes of their user (a `MESSAGING` revision) |
 | `OrganizationUnit` | with its EPs (`organization_unit_execution_package_aud`) |
 | `TeamMember` | the linemen; a membership is closed, never deleted |
+| `TeamVehicle` | the vehicles of a team (`V16`); one taken out is deleted, and the `DEL` revision keeps it (`store_data_at_delete`). Read through the history of its team, whose `defaultVehicle` changes with the main one |
 | `Vehicle` | its model is read as it is now (`NOT_AUDITED` relation): models are a catalogue |
 | `PersonQualification` | its type is read as it is now (`NOT_AUDITED`); a deleted one keeps its data in the `DEL` revision (`store_data_at_delete`); the expiry marks are `@NotAudited` |
 | `VehicleDocument` | the same: a deleted one keeps its data, the expiry marks are not history |

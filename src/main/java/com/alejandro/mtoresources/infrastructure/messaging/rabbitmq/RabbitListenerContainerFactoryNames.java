@@ -18,6 +18,9 @@ public final class RabbitListenerContainerFactoryNames {
     /** Factory de la cola de los datos maestros de mto-configuration (los puntos de acceso a la via). */
     public static final String MASTER_DATA = "masterDataRabbitListenerContainerFactory";
 
+    /** Factory de la cola de los eventos de mto-users (la cuenta de un usuario). */
+    public static final String USERS = "usersRabbitListenerContainerFactory";
+
     private RabbitListenerContainerFactoryNames() {
     }
 }

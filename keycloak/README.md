@@ -13,7 +13,7 @@ propio repositorio lo suyo. Este trae dos ficheros:
 
 | Fichero | Qué aporta |
 |---|---|
-| `mto-resources-partial-import.json` | El cliente `mto-resources-api`, sus permisos y los perfiles funcionales `mto-resources-*`, y las dos cuentas de servicio: `mto-resources-svc` (lee de Keycloak quién tiene cada perfil de puesto, para el informe de discrepancias) y `mto-telematics-svc` (la pasarela de los GPS, que manda sus posiciones). Sus roles los concede `apply-partials.sh` de `mto-platform`. Vale para cualquier entorno. |
+| `mto-resources-partial-import.json` | El cliente `mto-resources-api`, sus permisos y los perfiles funcionales `mto-resources-*`, y las dos cuentas de servicio: `mto-resources-svc` (lee de Keycloak quién tiene cada perfil de puesto y los usuarios del realm, para el informe de discrepancias, y busca el usuario de una persona al ponerle su `username`: con los mismos `view-users`, `query-users` y `view-realm` de `realm-management`, nada más) y `mto-telematics-svc` (la pasarela de los GPS, que manda sus posiciones). Sus roles los concede `apply-partials.sh` de `mto-platform`. Vale para cualquier entorno. |
 | `mto-resources-dev.json` | Los secretos de desarrollo de las dos cuentas de servicio (`mto-resources-svc-secret`, `mto-telematics-svc-secret`) y los usuarios de desarrollo, contraseña `local`: `recursos.lector`, `recursos.gestor` y `recursos.responsable`, con los perfiles de abajo, y uno por cada perfil de puesto (al final). Aparte a propósito, para poder aplicar lo anterior en un entorno desplegado sin arrastrarlos. |
 
 Los aplica `mto-platform/keycloak/apply-partials.sh`, que fija el orden: primero las parciales que

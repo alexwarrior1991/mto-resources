@@ -11,6 +11,7 @@ import com.alejandro.mtoresources.application.exception.QualificationRuleExcepti
 import com.alejandro.mtoresources.application.exception.RepairRuleException;
 import com.alejandro.mtoresources.application.exception.StaleVersionException;
 import com.alejandro.mtoresources.application.exception.TooManyOperationsException;
+import com.alejandro.mtoresources.application.exception.UnknownUserException;
 import com.alejandro.mtoresources.application.exception.ValidationException;
 
 import java.util.Map;
@@ -50,6 +51,7 @@ final class BusinessErrorCodeResolver {
             case AbsenceRuleException ignored -> "ABS-001";
             case RepairRuleException ignored -> "REP-001";
             case KeycloakUnavailableException ignored -> "KCK-503";
+            case UnknownUserException ignored -> "PER-001";
             case TooManyOperationsException ignored -> "OPS-429";
             case StaleVersionException ignored -> "CON-001";
             case ValidationException ignored -> "VAL-001";

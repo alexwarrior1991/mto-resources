@@ -39,6 +39,8 @@ services:
       APP_RABBITMQ_MAINTENANCE_LISTENER_ENABLED: ${APP_RABBITMQ_MAINTENANCE_LISTENER_ENABLED:-true}
       # The track access points of mto-configuration, which the fleet rules check when a location says one.
       APP_RABBITMQ_MASTER_DATA_LISTENER_ENABLED: ${APP_RABBITMQ_MASTER_DATA_LISTENER_ENABLED:-true}
+      # The user accounts of mto-users (deleted, disabled, enabled), which keep the user of a person up to date.
+      APP_RABBITMQ_USERS_LISTENER_ENABLED: ${APP_RABBITMQ_USERS_LISTENER_ENABLED:-true}
       SPRING_RABBITMQ_LISTENER_OBSERVATION_ENABLED: ${SPRING_RABBITMQ_LISTENER_OBSERVATION_ENABLED:-true}
       # Own events (people, teams, vehicles, instruments, expiry warnings), published from the outbox.
       APP_RABBITMQ_EVENTS_EXCHANGE: ${APP_RABBITMQ_EVENTS_EXCHANGE:-mto.resources.exchange}

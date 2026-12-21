@@ -20,6 +20,7 @@ import com.alejandro.mtoresources.infrastructure.persistence.entity.PersonQualif
 import com.alejandro.mtoresources.infrastructure.persistence.entity.QualificationKind;
 import com.alejandro.mtoresources.infrastructure.persistence.entity.QualificationType;
 import com.alejandro.mtoresources.infrastructure.persistence.entity.RailGearType;
+import com.alejandro.mtoresources.infrastructure.persistence.entity.TeamVehicle;
 import com.alejandro.mtoresources.infrastructure.persistence.entity.Vehicle;
 import com.alejandro.mtoresources.infrastructure.persistence.entity.VehicleCapability;
 import com.alejandro.mtoresources.infrastructure.persistence.entity.VehicleCategory;
@@ -138,7 +139,7 @@ class MessagingContractExamplesTest {
         ReflectionTestUtils.setField(view.team(), "version", 4L);
         check("team-deactivated.json", "b0000000-0000-4000-8000-000000000006", MANAGER, REQUEST_CORRELATION_ID,
                 ResourcesEvents.team(new ResourcesEvents.TeamView(view.team(), view.leader(), List.of(), view.supervisor(),
-                        view.chiefSupervisor(), view.departmentId()), ResourcesEvents.DEACTIVATED));
+                        view.chiefSupervisor(), view.departmentId(), view.vehicles()), ResourcesEvents.DEACTIVATED));
     }
 
     // ----------------------------------------------------------------------------- vehicles
@@ -281,6 +282,7 @@ class MessagingContractExamplesTest {
 
     private static Person leader() {
         Person person = Person.builder().code("PER-000003").firstName("Yossi").lastName("Cohen").username("equipo.jefe")
+                .keycloakUserId("6f1b1c8e-0000-4000-8000-000000000003").userEnabled(true)
                 .employeeNumber("E-1042").category(PersonCategory.TEAM_LEADER).build();
         entity(person, "c0000000-0000-4000-8000-000000000003");
         return person;
@@ -295,10 +297,10 @@ class MessagingContractExamplesTest {
 
     private static ResourcesEvents.TeamView teamView() {
         Person supervisor = Person.builder().code("PER-000002").firstName("Dana").lastName("Mizrahi").username("equipo.supervisor")
-                .category(PersonCategory.SUPERVISOR).build();
+                .keycloakUserId("6f1b1c8e-0000-4000-8000-000000000002").userEnabled(true).category(PersonCategory.SUPERVISOR).build();
         entity(supervisor, "c0000000-0000-4000-8000-000000000002");
         Person chief = Person.builder().code("PER-000001").firstName("Moshe").lastName("Peretz").username("equipo.jefe-supervisores")
-                .category(PersonCategory.CHIEF_SUPERVISOR).build();
+                .keycloakUserId("6f1b1c8e-0000-4000-8000-000000000001").userEnabled(true).category(PersonCategory.CHIEF_SUPERVISOR).build();
         entity(chief, "c0000000-0000-4000-8000-000000000001");
         OrganizationUnit supervision = OrganizationUnit.builder().code("SUP-N").name("North supervision")
                 .kind(OrganizationUnitKind.SUPERVISION).discipline(WorkDiscipline.MAINTENANCE).head(supervisor).build();
@@ -312,8 +314,28 @@ class MessagingContractExamplesTest {
                 lineman("c0000000-0000-4000-8000-000000000011", "PER-000011", "Noam", "Biton", null),
                 lineman("c0000000-0000-4000-8000-000000000012", "PER-000012", "Avi", "Levi", null),
                 lineman("c0000000-0000-4000-8000-000000000013", "PER-000013", "Omer", "Dahan", null));
+        // Sus vehiculos: el principal, que es su defaultVehicle, y otro; viajan por codigo.
+        List<TeamVehicle> vehicles = List.of(
+                teamVehicle(team, team.getDefaultVehicle(), true, "a4000000-0000-4000-8000-000000000001"),
+                teamVehicle(team, van(), false, "a4000000-0000-4000-8000-000000000002"));
         return new ResourcesEvents.TeamView(team, team.getHead(), members, supervisor, chief,
-                UUID.fromString("0195b000-0000-7000-8000-000000000002"));
+                UUID.fromString("0195b000-0000-7000-8000-000000000002"), vehicles);
+    }
+
+    private static TeamVehicle teamVehicle(OrganizationUnit team, Vehicle vehicle, boolean main, String id) {
+        TeamVehicle teamVehicle = TeamVehicle.builder().team(team).vehicle(vehicle).main(main).build();
+        ReflectionTestUtils.setField(teamVehicle, "id", UUID.fromString(id));
+        return teamVehicle;
+    }
+
+    /** La furgoneta del equipo: su segundo vehiculo, de carretera. */
+    private static Vehicle van() {
+        VehicleType type = VehicleType.builder().code("VAN-CREW").name("Crew van").mobility(VehicleMobility.ROAD_ONLY)
+                .category(VehicleCategory.VAN).seats(6).build();
+        entity(type, "e0000000-0000-4000-8000-000000000002");
+        Vehicle vehicle = Vehicle.builder().code("VAN-02").name("Crew van 2").type(type).registrationPlate("98-765-43").build();
+        entity(vehicle, "f0000000-0000-4000-8000-000000000002");
+        return vehicle;
     }
 
     private static Vehicle roadRail() {

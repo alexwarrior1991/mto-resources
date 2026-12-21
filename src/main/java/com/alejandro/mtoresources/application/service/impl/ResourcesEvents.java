@@ -8,6 +8,7 @@ import com.alejandro.mtoresources.infrastructure.persistence.entity.Organization
 import com.alejandro.mtoresources.infrastructure.persistence.entity.Person;
 import com.alejandro.mtoresources.infrastructure.persistence.entity.PersonQualification;
 import com.alejandro.mtoresources.infrastructure.persistence.entity.QualificationType;
+import com.alejandro.mtoresources.infrastructure.persistence.entity.TeamVehicle;
 import com.alejandro.mtoresources.infrastructure.persistence.entity.Vehicle;
 import com.alejandro.mtoresources.infrastructure.persistence.entity.VehicleDocument;
 import com.alejandro.mtoresources.infrastructure.persistence.entity.VehicleType;
@@ -98,6 +99,8 @@ public final class ResourcesEvents {
         values.put("lastName", person.getLastName());
         values.put("fullName", person.fullName());
         values.put("username", person.getUsername());
+        values.put("userId", person.getKeycloakUserId());
+        values.put("userEnabled", person.getUserEnabled());
         values.put("employeeNumber", person.getEmployeeNumber());
         values.put("category", name(person.getCategory()));
         values.put("employer", name(person.getEmployer()));
@@ -127,11 +130,11 @@ public final class ResourcesEvents {
     // -------------------------------------------------------------------------------- teams
 
     /**
-     * Lo que un consumidor necesita de un equipo, ya resuelto: su jefe, sus linemen, y el supervisor y
-     * el jefe de supervisores que tiene encima (los jefes de las unidades de arriba mas cercanas).
+     * Lo que un consumidor necesita de un equipo, ya resuelto: su jefe, sus linemen, sus vehiculos, y el
+     * supervisor y el jefe de supervisores que tiene encima (los jefes de las unidades de arriba mas cercanas).
      */
     public record TeamView(OrganizationUnit team, Person leader, List<Person> members, Person supervisor,
-                           Person chiefSupervisor, UUID departmentId) {
+                           Person chiefSupervisor, UUID departmentId, List<TeamVehicle> vehicles) {
     }
 
     public static DomainEvent team(TeamView view, String eventName) {
@@ -157,6 +160,11 @@ public final class ResourcesEvents {
             defaultVehicle.put("code", vehicle.getCode());
             values.put("defaultVehicle", defaultVehicle);
         }
+        // Todos los vehiculos del equipo, por codigo; el principal es el mismo que defaultVehicle.
+        values.put("vehicles", view.vehicles().stream()
+                .sorted(Comparator.comparing((TeamVehicle teamVehicle) -> teamVehicle.getVehicle().getCode()))
+                .map(ResourcesEvents::teamVehicleRef)
+                .toList());
         values.put("leader", personRef(view.leader()));
         values.put("supervisor", personRef(view.supervisor()));
         values.put("chiefSupervisor", personRef(view.chiefSupervisor()));
@@ -171,6 +179,14 @@ public final class ResourcesEvents {
         return new DomainEvent(TEAM, id(team.getId()), eventName, values);
     }
 
+    private static Map<String, Object> teamVehicleRef(TeamVehicle teamVehicle) {
+        Map<String, Object> ref = new LinkedHashMap<>();
+        ref.put("id", id(teamVehicle.getVehicle().getId()));
+        ref.put("code", teamVehicle.getVehicle().getCode());
+        ref.put("main", teamVehicle.isMain());
+        return ref;
+    }
+
     private static Map<String, Object> personRef(Person person) {
         if (person == null) {
             return null;
@@ -180,6 +196,7 @@ public final class ResourcesEvents {
         ref.put("code", person.getCode());
         ref.put("fullName", person.fullName());
         ref.put("username", person.getUsername());
+        ref.put("userId", person.getKeycloakUserId());
         ref.put("category", name(person.getCategory()));
         return ref;
     }
