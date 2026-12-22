@@ -98,7 +98,9 @@ Three layers under `com.alejandro.mtoresources`, the same split as `mto-maintena
   `KCK-503` and nothing written, never a username taken unverified. `keycloakUserId` and `userEnabled`
   (`V15`) are what Keycloak says (the request's `keycloakUserId` is ignored), emptied with the username,
   and kept up to date by `UserAccountEventHandler` from the `mto-users` events. The usernames of before
-  stay unverified until set again; the report's `withoutActiveUser` lists what does not match.
+  stay unverified until set again; the report's `withoutActiveUser` lists what does not match. A user
+  stored as disabled is read again whenever its person is saved (the `mto-users` events are best effort, and
+  `mto-maintenance` refuses to assign a person whose user is disabled); that reread never stops the save.
 - **Whoever is given a unit to lead from now on has a username** (`requireHead`, 409 `UNI-001`: creating
   a unit, a new head, a team that comes back); a lineman may have none, and whoever already led stays.
 - **A team has its vehicles in `team_vehicle`** (`V16`), one of them the main one, mirrored in

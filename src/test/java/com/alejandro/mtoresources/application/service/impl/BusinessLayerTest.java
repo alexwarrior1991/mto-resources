@@ -2372,6 +2372,27 @@ class BusinessLayerTest extends PostgreSQLTestContainer {
         assertEquals(otherUser.id(), events.only("person.updated").values().get("userId"));
         assertEquals(Boolean.FALSE, events.only("person.updated").values().get("userEnabled"));
 
+        // El que consta como desactivado se relee al guardar la persona, aunque la peticion no lo nombre: si se
+        // perdio el evento de su reactivacion, asi se pone al dia. Con Keycloak caido se guarda igual, como estaba.
+        directory.setEnabled(other, true);
+        directory.failing = true;
+        PersonResponse kept = people.patch(person.id(), MergePatch.of(new PersonUpdateRequest(null, null, null, null, null, null, null,
+                null, "600000001", null, null)));
+        assertEquals(Boolean.FALSE, kept.userEnabled());
+        assertEquals("600000001", kept.phone());
+        directory.failing = false;
+        events.clear();
+        PersonResponse refreshed = people.patch(person.id(), MergePatch.of(new PersonUpdateRequest(null, null, null, null, null, null, null,
+                null, "600000002", null, null)));
+        assertEquals(Boolean.TRUE, refreshed.userEnabled());
+        assertEquals(other, refreshed.username());
+        assertEquals(Boolean.TRUE, events.only("person.updated").values().get("userEnabled"));
+        // Activado ya no se relee: guardar otra cosa no pregunta a Keycloak.
+        int asked = directory.lookups.get();
+        people.patch(person.id(), MergePatch.of(new PersonUpdateRequest(null, null, null, null, null, null, null,
+                null, "600000003", null, null)));
+        assertEquals(asked, directory.lookups.get());
+
         // Vaciar el usuario vacia tambien su id y su estado.
         PersonResponse cleared = people.patch(person.id(), new MergePatch<>(new PersonUpdateRequest(null, null, null, null, null, null, null,
                 null, null, null, null), Set.of("username")));
