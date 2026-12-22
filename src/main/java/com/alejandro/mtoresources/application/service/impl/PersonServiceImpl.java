@@ -11,6 +11,7 @@ import com.alejandro.mtoresources.application.exception.DuplicateCodeException;
 import com.alejandro.mtoresources.application.exception.NotFoundException;
 import com.alejandro.mtoresources.application.exception.OrganizationRuleException;
 import com.alejandro.mtoresources.application.exception.StaleVersionException;
+import com.alejandro.mtoresources.application.exception.KeycloakUnavailableException;
 import com.alejandro.mtoresources.application.exception.UnknownUserException;
 import com.alejandro.mtoresources.application.exception.ValidationException;
 import com.alejandro.mtoresources.application.mapper.PageMapper;
@@ -121,7 +122,10 @@ class PersonServiceImpl implements PersonService {
 
     /**
      * Un usuario que se pone o se cambia se busca antes en Keycloak, fuera de la transaccion; el que no
-     * cambia no se vuelve a buscar (una persona de antes de {@code V15} sigue editandose con el suyo).
+     * cambia no se vuelve a buscar (una persona de antes de {@code V15} sigue editandose con el suyo), salvo
+     * el que consta como desactivado: los eventos de {@code mto-users} son de mejor esfuerzo, y si se perdio
+     * el de su reactivacion, guardar la persona es la forma de ponerla al dia. Esa relectura nunca impide
+     * guardar: si Keycloak no responde o ya no lo tiene, la persona se queda como estaba.
      */
     @Override
     public PersonResponse patch(UUID id, MergePatch<PersonUpdateRequest> patch) {
@@ -129,14 +133,25 @@ class PersonServiceImpl implements PersonService {
         PersonUpdateRequest values = patch.values();
         String username = username(values.username());
         DirectoryUser user = null;
-        if (username != null && !values.isDeactivating()) {
-            String current = repository.findById(id).map(Person::getUsername).orElseThrow(() -> new NotFoundException("Person", id));
-            if (!username.equalsIgnoreCase(current)) {
+        if (!values.isDeactivating() && !(username == null && patch.clears("username"))) {
+            Person current = repository.findById(id).orElseThrow(() -> new NotFoundException("Person", id));
+            if (username != null && !username.equalsIgnoreCase(current.getUsername())) {
                 user = keycloakUser(username);
+            } else if (current.getUsername() != null && Boolean.FALSE.equals(current.getUserEnabled())) {
+                user = refreshedUser(current.getUsername());
             }
         }
         DirectoryUser verified = user;
         return transactions().execute(status -> patch(id, patch, username, verified));
+    }
+
+    /** El usuario que ya tenia la persona, releido; {@code null} si ahora no se puede saber. */
+    private DirectoryUser refreshedUser(String username) {
+        try {
+            return keycloakUser(username);
+        } catch (UnknownUserException | KeycloakUnavailableException unknown) {
+            return null;
+        }
     }
 
     private PersonResponse patch(UUID id, MergePatch<PersonUpdateRequest> patch, String username, DirectoryUser user) {
@@ -167,10 +182,16 @@ class PersonServiceImpl implements PersonService {
             person.setCategory(values.category());
         }
         PatchRules.set(patch, "employeeNumber", SpecificationUtils.normalize(values.employeeNumber()), person::setEmployeeNumber);
-        if (user != null) {
+        if (user != null && username != null) {
             person.setUsername(username);
             person.setKeycloakUserId(user.id());
             person.setUserEnabled(user.enabled());
+        } else if (user != null) {
+            // El suyo de siempre, releido porque constaba desactivado: solo si sigue siendo el suyo.
+            if (user.username() != null && user.username().equalsIgnoreCase(person.getUsername())) {
+                person.setKeycloakUserId(user.id());
+                person.setUserEnabled(user.enabled());
+            }
         } else if (username != null && !username.equalsIgnoreCase(person.getUsername())) {
             // Otro cambio su usuario entre la lectura de antes y esta: el de la peticion no se ha comprobado.
             throw new OptimisticLockException("The username of " + person.getCode() + " changed meanwhile");
