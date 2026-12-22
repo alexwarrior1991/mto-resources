@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-MTO Resources: a Spring Boot 4.1 / Java 25 API for the **people, the organization and the fleet** of
+MTO Resources: a Spring Boot 4.2 / Java 25 API for the **people, the organization and the fleet** of
 the MTO domain (railway catenary), shared by `mto-maintenance` and by `mto-production` (the progress control of the construction works, which
 keeps a snapshot of the `CONSTRUCTION` teams from the `team` events).
 Every person has a record (with or without a Keycloak user; a user, when it has one, that exists in the realm) and a category (`WORKER`, `TEAM_LEADER`,
