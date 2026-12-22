@@ -54,6 +54,7 @@ import com.alejandro.mtoresources.application.dto.repair.VehicleRepairResponse;
 import com.alejandro.mtoresources.application.dto.repair.VehicleRepairUpdateRequest;
 import com.alejandro.mtoresources.application.dto.report.PositionDiscrepancy;
 import com.alejandro.mtoresources.application.dto.report.PositionDiscrepancyReport;
+import com.alejandro.mtoresources.application.dto.report.UserDiscrepancy;
 import com.alejandro.mtoresources.application.dto.telematics.TelematicsPosition;
 import com.alejandro.mtoresources.application.dto.telematics.TelematicsPositionsRequest;
 import com.alejandro.mtoresources.application.dto.telematics.TelematicsPositionsResponse;
@@ -67,6 +68,7 @@ import com.alejandro.mtoresources.application.exception.QualificationRuleExcepti
 import com.alejandro.mtoresources.application.exception.RepairRuleException;
 import com.alejandro.mtoresources.application.exception.StaleVersionException;
 import com.alejandro.mtoresources.application.exception.TooManyOperationsException;
+import com.alejandro.mtoresources.application.exception.UnknownUserException;
 import com.alejandro.mtoresources.application.exception.ValidationException;
 import com.alejandro.mtoresources.application.service.BudgetedOperations;
 import com.alejandro.mtoresources.infrastructure.persistence.repository.BackgroundOperationRepository;
@@ -206,17 +208,60 @@ class BusinessLayerTest extends PostgreSQLTestContainer {
         }
     }
 
-    /** Keycloak de mentira: quien tiene cada rol, o que no responde. */
+    /** Keycloak de mentira: quien tiene cada rol y que usuarios hay, o que no responde. */
     static final class FakeKeycloakDirectory implements KeycloakDirectory {
         final Map<String, List<DirectoryUser>> members = new java.util.concurrent.ConcurrentHashMap<>();
+        /** Los usuarios que existen, por su nombre en minusculas. */
+        final Map<String, DirectoryUser> users = new java.util.concurrent.ConcurrentHashMap<>();
+        final AtomicInteger lookups = new AtomicInteger();
         volatile boolean failing;
+
+        /** Da de alta un usuario activo con ese nombre, como haria mto-users, y lo devuelve. */
+        DirectoryUser register(String username) {
+            String name = username.toLowerCase(Locale.ROOT);
+            return users.computeIfAbsent(name, key -> new DirectoryUser(UUID.randomUUID().toString(), key, true));
+        }
+
+        void setEnabled(String username, boolean enabled) {
+            users.computeIfPresent(username.toLowerCase(Locale.ROOT), (key, user) -> new DirectoryUser(user.id(), key, enabled));
+        }
 
         @Override
         public List<DirectoryUser> realmRoleMembers(String roleName) {
+            requireUp();
+            return members.getOrDefault(roleName, List.of());
+        }
+
+        @Override
+        public java.util.Optional<DirectoryUser> findUserByUsername(String username) {
+            lookups.incrementAndGet();
+            requireUp();
+            return java.util.Optional.ofNullable(users.get(username.toLowerCase(Locale.ROOT)));
+        }
+
+        @Override
+        public List<DirectoryUser> users() {
+            requireUp();
+            return List.copyOf(users.values());
+        }
+
+        private void requireUp() {
             if (failing) {
                 throw new KeycloakUnavailableException("Keycloak is down");
             }
-            return members.getOrDefault(roleName, List.of());
+        }
+    }
+
+    /** Un Keycloak del que solo interesa quien tiene cada perfil: sin usuarios. */
+    abstract static class ProfilesOnlyDirectory implements KeycloakDirectory {
+        @Override
+        public java.util.Optional<DirectoryUser> findUserByUsername(String username) {
+            return java.util.Optional.empty();
+        }
+
+        @Override
+        public List<DirectoryUser> users() {
+            return List.of();
         }
     }
 
@@ -250,6 +295,10 @@ class BusinessLayerTest extends PostgreSQLTestContainer {
     private FieldPositionHandler fieldHandler;
     @Autowired
     private TrackAccessPointMasterDataHandler accessPointHandler;
+    @Autowired
+    private UserAccountEventHandler userHandler;
+    @Autowired
+    private DispatchingIncomingEventHandler dispatcher;
     @Autowired
     private TrackAccessPointService accessPoints;
     @Autowired
@@ -309,6 +358,7 @@ class BusinessLayerTest extends PostgreSQLTestContainer {
     @Test
     void aPersonGetsASequenceCodeALowercaseUsernameAndAnEventWithoutTheirPhone() {
         String username = "Equipo." + random();
+        directory.register(username);
         PersonResponse person = people.create(new PersonRequest("Yossi", "Cohen", PersonCategory.TEAM_LEADER, null, username, null,
                 null, null, "+972 50 000 0000"));
 
@@ -541,9 +591,9 @@ class BusinessLayerTest extends PostgreSQLTestContainer {
         assertEquals(Boolean.FALSE, events.only("team.deactivated").values().get("active"));
 
         assertThrows(ValidationException.class, () -> units.patch(team.id(), MergePatch.of(new OrganizationUnitUpdateRequest(
-                null, null, null, null, null, true, null, null, null))));
+                null, null, null, null, null, true, null, null, null, null))));
         OrganizationUnitResponse back = units.patch(team.id(), MergePatch.of(new OrganizationUnitUpdateRequest(
-                null, null, null, null, null, true, linemen(2), null, null)));
+                null, null, null, null, null, true, linemen(2), null, null, null)));
         assertTrue(back.active());
         assertTrue(back.complete());
         units.deactivate(team.id());
@@ -662,7 +712,7 @@ class BusinessLayerTest extends PostgreSQLTestContainer {
     void theDefaultVehicleOfAnActiveTeamIsNotRetired() {
         VehicleResponse vehicle = railVehicle(Set.of());
         OrganizationUnitResponse team = units.create(new OrganizationUnitRequest("T" + random(), "Team", OrganizationUnitKind.TEAM, null,
-                supervision(Set.of()).id(), person(PersonCategory.TEAM_LEADER).id(), Set.of(), vehicle.id(), linemen(2), null));
+                supervision(Set.of()).id(), person(PersonCategory.TEAM_LEADER).id(), Set.of(), vehicle.id(), linemen(2), null, null));
         assertEquals(vehicle.code(), team.defaultVehicle().code());
         assertThrows(FleetRuleException.class, () -> vehicles.deactivate(vehicle.id()));
     }
@@ -1493,6 +1543,7 @@ class BusinessLayerTest extends PostgreSQLTestContainer {
         leaderValues.put("code", leader.code());
         leaderValues.put("fullName", leader.fullName());
         leaderValues.put("username", leader.username());
+        leaderValues.put("userId", leader.keycloakUserId());
         leaderValues.put("category", "TEAM_LEADER");
         Map<String, Object> expected = new LinkedHashMap<>();
         expected.put("personId", lineman.id().toString());
@@ -1689,7 +1740,7 @@ class BusinessLayerTest extends PostgreSQLTestContainer {
         VehicleResponse vehicle = railVehicle(Set.of());
         OrganizationUnitResponse supervision = supervision(Set.of());
         units.create(new OrganizationUnitRequest("T" + random(), "Team", OrganizationUnitKind.TEAM, null, supervision.id(),
-                person(PersonCategory.TEAM_LEADER).id(), Set.of(executionPackage), vehicle.id(), linemen(3), null));
+                person(PersonCategory.TEAM_LEADER).id(), Set.of(executionPackage), vehicle.id(), linemen(3), null, null));
         events.clear();
 
         RepublishResult result = republish.republish(executionPackage);
@@ -2234,15 +2285,18 @@ class BusinessLayerTest extends PostgreSQLTestContainer {
     void theDiscrepancyReportGivesUpWithKeycloakUnavailableWhenKeycloakDoesNotAnswerItAllWithinItsDeadline() throws Exception {
         java.util.concurrent.CountDownLatch interrupted = new java.util.concurrent.CountDownLatch(1);
         java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
-        KeycloakDirectory slow = roleName -> {
-            calls.incrementAndGet();
-            try {
-                new java.util.concurrent.CountDownLatch(1).await();
-            } catch (InterruptedException stop) {
-                interrupted.countDown();
-                Thread.currentThread().interrupt();
+        KeycloakDirectory slow = new ProfilesOnlyDirectory() {
+            @Override
+            public List<DirectoryUser> realmRoleMembers(String roleName) {
+                calls.incrementAndGet();
+                try {
+                    new java.util.concurrent.CountDownLatch(1).await();
+                } catch (InterruptedException stop) {
+                    interrupted.countDown();
+                    Thread.currentThread().interrupt();
+                }
+                return List.of();
             }
-            return List.of();
         };
         PositionDiscrepancyServiceImpl withDeadline = new PositionDiscrepancyServiceImpl(slow, personRows, java.time.Clock.systemUTC(),
                 operationExecutor, java.time.Duration.ofMillis(200));
@@ -2255,8 +2309,518 @@ class BusinessLayerTest extends PostgreSQLTestContainer {
         assertEquals(1, calls.get(), "And it asks for no other profile once interrupted");
 
         // Dentro del plazo, el informe de siempre; y el fallo de Keycloak sigue llegando tal cual.
-        assertNotNull(new PositionDiscrepancyServiceImpl(roleName -> List.of(), personRows, java.time.Clock.systemUTC(), operationExecutor,
+        assertNotNull(new PositionDiscrepancyServiceImpl(new ProfilesOnlyDirectory() {
+            @Override
+            public List<DirectoryUser> realmRoleMembers(String roleName) {
+                return List.of();
+            }
+        }, personRows, java.time.Clock.systemUTC(), operationExecutor,
                 java.time.Duration.ofSeconds(5)).report());
+    }
+
+    // ------------------------------------------------------- la persona y su usuario de Keycloak
+
+    /**
+     * El usuario de una persona es uno que existe en Keycloak: se busca alli al ponerlo o cambiarlo, y lo que
+     * se guarda de el (su id, si esta activo) lo pone el servicio, no quien llama.
+     */
+    @Test
+    void theUserOfAPersonIsLookedUpInKeycloakAndItsIdAndStateAreKept() {
+        String username = "ana." + random().toLowerCase(Locale.ROOT);
+        UnknownUserException unknown = assertThrows(UnknownUserException.class, () -> people.create(new PersonRequest("Ana", "Nueva",
+                PersonCategory.WORKER, null, username, null, null, null, null)));
+        var response = new GlobalExceptionHandler().handleUnknownUser(unknown, new MockHttpServletRequest());
+        assertEquals(400, response.getStatusCode().value());
+        assertEquals("PER-001", response.getBody().errorCode());
+        assertEquals("username", response.getBody().validationErrors().getFirst().field());
+        String serviceAccount = "service-account-" + random().toLowerCase(Locale.ROOT);
+        directory.register(serviceAccount);
+        assertThrows(UnknownUserException.class, () -> people.create(new PersonRequest("Service", "Account", PersonCategory.WORKER, null,
+                serviceAccount, null, null, null, null)), "A service account is nobody's user, although Keycloak has it");
+
+        KeycloakDirectory.DirectoryUser user = directory.register(username);
+        events.clear();
+        PersonResponse person = people.create(new PersonRequest("Ana", "Nueva", PersonCategory.WORKER, null,
+                username.toUpperCase(Locale.ROOT), "made-up-by-the-client", null, null, null));
+        assertEquals(username, person.username());
+        assertEquals(user.id(), person.keycloakUserId(), "The id of Keycloak wins over what the request says");
+        assertEquals(Boolean.TRUE, person.userEnabled());
+        DomainEvent created = events.only("person.created");
+        assertEquals(user.id(), created.values().get("userId"));
+        assertEquals(Boolean.TRUE, created.values().get("userEnabled"));
+
+        // El mismo usuario, o ninguno, no se vuelve a buscar.
+        int lookups = directory.lookups.get();
+        people.patch(person.id(), MergePatch.of(new PersonUpdateRequest("Anna", null, null, null, username, "another-made-up-id", null, null,
+                null, null, null)));
+        assertEquals(lookups, directory.lookups.get());
+        assertEquals(user.id(), people.findById(person.id()).keycloakUserId());
+
+        // Otro: tiene que existir, y se guarda como esta alli.
+        String other = "ana2." + random().toLowerCase(Locale.ROOT);
+        assertThrows(UnknownUserException.class, () -> people.patch(person.id(), MergePatch.of(new PersonUpdateRequest(null, null, null, null,
+                other, null, null, null, null, null, null))));
+        assertEquals(username, people.findById(person.id()).username());
+        KeycloakDirectory.DirectoryUser otherUser = directory.register(other);
+        directory.setEnabled(other, false);
+        events.clear();
+        PersonResponse changed = people.patch(person.id(), MergePatch.of(new PersonUpdateRequest(null, null, null, null, other, null, null,
+                null, null, null, null)));
+        assertEquals(other, changed.username());
+        assertEquals(otherUser.id(), changed.keycloakUserId());
+        assertEquals(Boolean.FALSE, changed.userEnabled());
+        assertEquals(otherUser.id(), events.only("person.updated").values().get("userId"));
+        assertEquals(Boolean.FALSE, events.only("person.updated").values().get("userEnabled"));
+
+        // Vaciar el usuario vacia tambien su id y su estado.
+        PersonResponse cleared = people.patch(person.id(), new MergePatch<>(new PersonUpdateRequest(null, null, null, null, null, null, null,
+                null, null, null, null), Set.of("username")));
+        assertNull(cleared.username());
+        assertNull(cleared.keycloakUserId());
+        assertNull(cleared.userEnabled());
+    }
+
+    /** Sin Keycloak no se da por bueno ningun usuario: 503 {@code KCK-503} y nada escrito. Lo que no lo toca, sigue. */
+    @Test
+    void withKeycloakDownAUserIsNeverTakenUnverifiedAndNothingIsWritten() {
+        PersonResponse person = person(PersonCategory.WORKER);
+        String surname = "Down" + random();
+        String username = "down." + random().toLowerCase(Locale.ROOT);
+        directory.register(username);
+        events.clear();
+        directory.failing = true;
+        try {
+            KeycloakUnavailableException down = assertThrows(KeycloakUnavailableException.class, () -> people.create(new PersonRequest("D",
+                    surname, PersonCategory.WORKER, null, username, null, null, null, null)));
+            var response = new GlobalExceptionHandler().handleKeycloakUnavailable(down, new MockHttpServletRequest());
+            assertEquals(503, response.getStatusCode().value());
+            assertEquals("KCK-503", response.getBody().errorCode());
+            assertThrows(KeycloakUnavailableException.class, () -> people.patch(person.id(), MergePatch.of(new PersonUpdateRequest("Renamed",
+                    null, null, null, username, null, null, null, null, null, null))));
+            assertEquals(List.of(), events.names());
+
+            people.patch(person.id(), MergePatch.of(new PersonUpdateRequest("Renamed", null, null, null, person.username(), null, null, null,
+                    null, null, null)));
+            people.create(new PersonRequest("N", surname, PersonCategory.WORKER, null, null, null, null, null, null));
+        } finally {
+            directory.failing = false;
+        }
+        List<PersonResponse> written = people.search(surname, null, null, null, PageRequest.of(0, 10)).content();
+        assertEquals(1, written.size(), "Only the one without a user");
+        assertNull(written.getFirst().username());
+        PersonResponse after = people.findById(person.id());
+        assertEquals("Renamed", after.firstName());
+        assertEquals(person.username(), after.username());
+        assertEquals(person.keycloakUserId(), after.keycloakUserId());
+        assertEquals(List.of("person.updated", "person.created"), events.names());
+    }
+
+    /**
+     * Los tres eventos de la cuenta de un usuario tal como los publica mto-users (copiados en
+     * {@code contracts/mto-users/}), por el despachador real: desactivado y activado cambian
+     * {@code userEnabled}; borrado deja a la persona sin usuario, y como eso sale en el evento de su equipo,
+     * lo republica. Repetidos no hacen nada: dejan un estado, no suman.
+     */
+    @Test
+    void theUserEventsAsMtoUsersPublishesThemKeepThePersonOfThatUserUpToDate() {
+        PersonResponse leader = person(PersonCategory.TEAM_LEADER);
+        OrganizationUnitResponse team = team(supervision(Set.of()).id(), leader.id(), linemen(2), Set.of());
+        String userId = leader.keycloakUserId();
+        assertNotNull(userId);
+        events.clear();
+
+        dispatcher.handle(usersContractEvent("user-disabled", userId, leader.username()), usersContext());
+        assertEquals(Boolean.FALSE, people.findById(leader.id()).userEnabled());
+        assertEquals(List.of("person.updated"), events.names(), "What the team tells of its leader did not change");
+        assertEquals(Boolean.FALSE, events.only("person.updated").values().get("userEnabled"));
+        events.clear();
+        dispatcher.handle(usersContractEvent("user-disabled", userId, leader.username()), usersContext());
+        assertEquals(List.of(), events.names(), "Said again, it changes nothing and publishes nothing");
+
+        dispatcher.handle(usersContractEvent("user-enabled", userId, leader.username()), usersContext());
+        assertEquals(Boolean.TRUE, people.findById(leader.id()).userEnabled());
+        assertEquals(Boolean.TRUE, events.only("person.updated").values().get("userEnabled"));
+
+        events.clear();
+        dispatcher.handle(usersContractEvent("user-deleted", userId, leader.username()), usersContext());
+        PersonResponse gone = people.findById(leader.id());
+        assertNull(gone.username());
+        assertNull(gone.keycloakUserId());
+        assertNull(gone.userEnabled());
+        assertTrue(gone.active(), "The record stays: only the user is gone");
+        assertEquals(List.of("person.updated", "team.updated"), events.names());
+        assertNull(events.only("person.updated").values().get("userId"));
+        DomainEvent teamEvent = events.only("team.updated");
+        assertEquals(team.id().toString(), teamEvent.entityId());
+        Map<?, ?> leaderRef = (Map<?, ?>) teamEvent.values().get("leader");
+        assertEquals(leader.id().toString(), leaderRef.get("personId"));
+        assertNull(leaderRef.get("username"));
+        assertNull(leaderRef.get("userId"));
+        assertEquals(leader.id(), units.findById(team.id()).head().id(), "Whoever already led stays");
+
+        var revisions = people.findRevisions(leader.id(), PageRequest.of(0, 10)).content();
+        assertEquals(4, revisions.size(), "Created, disabled, enabled and deleted: each left its revision");
+        assertNull(revisions.getFirst().entity().username());
+
+        events.clear();
+        dispatcher.handle(usersContractEvent("user-deleted", userId, leader.username()), usersContext());
+        dispatcher.handle(usersContractEvent("user-disabled", UUID.randomUUID().toString(), "nobody." + random().toLowerCase(Locale.ROOT)),
+                usersContext());
+        assertEquals(List.of(), events.names(), "A user that is nobody's here is ignored");
+    }
+
+    /**
+     * Una persona de antes de V15 (con su usuario sin comprobar y sin id) se encuentra por su nombre y queda
+     * enlazada; la que ya esta enlazada a otro usuario con el mismo nombre (lo borraron y lo volvieron a crear)
+     * no recibe lo que le paso al anterior. Lo demas que cuenta mto-users de un usuario no toca la ficha.
+     */
+    @Test
+    void aPersonOfBeforeIsFoundByItsUsernameAndOneLinkedToAnotherUserIsLeftAlone() {
+        PersonResponse legacy = person(PersonCategory.WORKER);
+        jdbc.update("update person set keycloak_user_id = null, user_enabled = null where id = ?", legacy.id());
+        String userId = UUID.randomUUID().toString();
+
+        userHandler.handle(new IncomingEvent("user", userId, "disabled", Map.of("targetUserId", userId, "targetUsername",
+                legacy.username().toUpperCase(Locale.ROOT))), usersContext());
+        PersonResponse linked = people.findById(legacy.id());
+        assertEquals(userId, linked.keycloakUserId());
+        assertEquals(Boolean.FALSE, linked.userEnabled());
+
+        events.clear();
+        String former = UUID.randomUUID().toString();
+        userHandler.handle(new IncomingEvent("user", former, "deleted", Map.of("targetUserId", former, "targetUsername", legacy.username())),
+                usersContext());
+        userHandler.handle(new IncomingEvent("user", userId, "password-reset", Map.of("targetUserId", userId, "targetUsername",
+                legacy.username(), "temporary", true)), usersContext());
+        assertEquals(legacy.username(), people.findById(legacy.id()).username());
+        assertEquals(userId, people.findById(legacy.id()).keycloakUserId());
+        assertEquals(List.of(), events.names());
+    }
+
+    /** La quinta seccion del informe: las personas activas cuyo usuario no esta en Keycloak, o esta desactivado alli. */
+    @Test
+    void theDiscrepancyReportListsTheActivePeopleWhoseUserIsGoneOrDisabledInKeycloak() {
+        PersonResponse fine = person(PersonCategory.WORKER);
+        PersonResponse disabled = person(PersonCategory.WORKER);
+        PersonResponse gone = person(PersonCategory.WORKER);
+        PersonResponse inactive = person(PersonCategory.WORKER);
+        people.deactivate(inactive.id());
+        directory.setEnabled(disabled.username(), false);
+        directory.users.remove(gone.username());
+        directory.users.remove(inactive.username());
+
+        PositionDiscrepancyReport report = discrepancies.report();
+
+        Set<String> mine = Set.of(fine.username(), disabled.username(), gone.username(), inactive.username());
+        Map<String, UserDiscrepancy> found = report.withoutActiveUser().stream().filter(item -> mine.contains(item.username()))
+                .collect(Collectors.toMap(UserDiscrepancy::username, item -> item));
+        assertEquals(Set.of(disabled.username(), gone.username()), found.keySet(), "Neither the one that is fine nor a deactivated person");
+        assertEquals(UserDiscrepancy.Reason.USER_DISABLED, found.get(disabled.username()).reason());
+        assertEquals(UserDiscrepancy.Reason.USER_NOT_FOUND, found.get(gone.username()).reason());
+        assertEquals(gone.id(), found.get(gone.username()).personId());
+        assertEquals(gone.keycloakUserId(), found.get(gone.username()).keycloakUserId());
+        List<String> order = report.withoutActiveUser().stream().map(UserDiscrepancy::username).toList();
+        assertEquals(order.stream().sorted().toList(), order);
+    }
+
+    /**
+     * Quien pasa a dirigir una unidad desde ahora tiene usuario (409 {@code UNI-001}); un lineman puede no
+     * tenerlo. A quien ya dirigia no se le toca aunque se quede sin el, pero un equipo que vuelve lo hace con
+     * un jefe con usuario.
+     */
+    @Test
+    void whoeverIsGivenAUnitToLeadFromNowOnHasAUserAndWhoeverAlreadyLedOneStays() {
+        PersonResponse supervisorWithoutUser = people.create(new PersonRequest("S", "NoUser", PersonCategory.SUPERVISOR, null, null, null,
+                null, null, null));
+        OrganizationRuleException refused = assertThrows(OrganizationRuleException.class, () -> units.create(new OrganizationUnitRequest(
+                "S" + random(), "Supervision", OrganizationUnitKind.SUPERVISION, null, MAINTENANCE_DEPARTMENT, supervisorWithoutUser.id(),
+                Set.of(), null, null, null, null)));
+        assertTrue(refused.getMessage().contains("has no user"), refused.getMessage());
+        var response = new GlobalExceptionHandler().handleStateConflict(refused, new MockHttpServletRequest());
+        assertEquals(409, response.getStatusCode().value());
+        assertEquals("UNI-001", response.getBody().errorCode());
+
+        OrganizationUnitResponse supervision = supervision(Set.of());
+        assertThrows(OrganizationRuleException.class, () -> units.patch(supervision.id(),
+                MergePatch.of(updateRequest(null, supervisorWithoutUser.id(), null))));
+        PersonResponse leaderWithoutUser = people.create(new PersonRequest("L", "NoUser", PersonCategory.TEAM_LEADER, null, null, null, null,
+                null, null));
+        assertThrows(OrganizationRuleException.class, () -> units.create(teamRequest(supervision.id(), leaderWithoutUser.id(), linemen(2),
+                Set.of())));
+
+        List<UUID> crewWithoutUser = List.of(
+                people.create(new PersonRequest("W1", "NoUser", PersonCategory.WORKER, null, null, null, null, null, null)).id(),
+                people.create(new PersonRequest("W2", "NoUser", PersonCategory.WORKER, null, null, null, null, null, null)).id());
+        PersonResponse leader = person(PersonCategory.TEAM_LEADER);
+        OrganizationUnitResponse team = team(supervision.id(), leader.id(), crewWithoutUser, Set.of());
+        assertEquals(2, team.linemen(), "A lineman may have no user");
+
+        // Su usuario se borra en Keycloak: sigue al frente, y su equipo se sigue editando.
+        userHandler.handle(new IncomingEvent("user", leader.keycloakUserId(), "deleted", Map.of("targetUserId", leader.keycloakUserId(),
+                "targetUsername", leader.username())), usersContext());
+        OrganizationUnitResponse renamed = units.patch(team.id(), MergePatch.of(updateRequest("Renamed", null, null)));
+        assertEquals(leader.id(), renamed.head().id());
+        assertNull(renamed.head().username());
+
+        units.deactivate(team.id());
+        assertThrows(OrganizationRuleException.class, () -> units.patch(team.id(), MergePatch.of(new OrganizationUnitUpdateRequest(
+                null, null, null, null, null, true, linemen(2), null, null, null))), "A team comes back with a leader who has a user");
+        PersonResponse other = person(PersonCategory.TEAM_LEADER);
+        OrganizationUnitResponse back = units.patch(team.id(), MergePatch.of(new OrganizationUnitUpdateRequest(
+                null, null, other.id(), null, null, true, linemen(2), null, null, null)));
+        assertTrue(back.active());
+        assertEquals(other.id(), back.head().id());
+    }
+
+    // ---------------------------------------------------------------- los vehiculos de un equipo
+
+    /**
+     * Un equipo nace con al menos un vehiculo de la flota. Con {@code vehicleIds}, el principal es el que se
+     * dice (uno de ellos) o, sin decirlo, el primero por codigo; solo con {@code defaultVehicleId}, ese es su
+     * unico vehiculo. El principal sigue siendo su {@code defaultVehicle}.
+     */
+    @Test
+    void aTeamIsBornWithItsVehiclesAndOneOfThemIsTheMain() {
+        UUID supervision = supervision(Set.of()).id();
+        List<VehicleResponse> fleet = new ArrayList<>(List.of(fleetVehicle(), fleetVehicle(), fleetVehicle()));
+        fleet.sort(Comparator.comparing(VehicleResponse::code));
+        VehicleResponse first = fleet.get(0);
+        VehicleResponse second = fleet.get(1);
+        VehicleResponse third = fleet.get(2);
+
+        ValidationException without = assertThrows(ValidationException.class, () -> units.create(teamRequest(supervision,
+                person(PersonCategory.TEAM_LEADER).id(), linemen(2), Set.of(), null, null)));
+        assertTrue(without.getMessage().contains("at least one vehicle"), without.getMessage());
+        assertThrows(ValidationException.class, () -> units.create(teamRequest(supervision, person(PersonCategory.TEAM_LEADER).id(),
+                linemen(2), Set.of(), Set.of(), null)), "An empty set is no vehicle either");
+        assertThrows(ValidationException.class, () -> units.create(teamRequest(supervision, person(PersonCategory.TEAM_LEADER).id(),
+                linemen(2), Set.of(), Set.of(first.id()), second.id())), "The main one is one of its vehicles");
+        assertThrows(NotFoundException.class, () -> units.create(teamRequest(supervision, person(PersonCategory.TEAM_LEADER).id(),
+                linemen(2), Set.of(), Set.of(UUID.randomUUID()), null)));
+        VehicleResponse retired = fleetVehicle();
+        vehicles.deactivate(retired.id());
+        assertThrows(FleetRuleException.class, () -> units.create(teamRequest(supervision, person(PersonCategory.TEAM_LEADER).id(),
+                linemen(2), Set.of(), Set.of(retired.id()), null)));
+        assertThrows(ValidationException.class, () -> units.create(new OrganizationUnitRequest("S" + random(), "Supervision",
+                OrganizationUnitKind.SUPERVISION, null, MAINTENANCE_DEPARTMENT, person(PersonCategory.SUPERVISOR).id(), Set.of(), null, null,
+                null, Set.of(first.id()))), "Only a team has vehicles");
+
+        events.clear();
+        OrganizationUnitResponse team = units.create(teamRequest(supervision, person(PersonCategory.TEAM_LEADER).id(), linemen(2), Set.of(),
+                new java.util.LinkedHashSet<>(List.of(third.id(), first.id())), null));
+        assertEquals(List.of(first.code(), third.code()), team.vehicles().stream().map(vehicle -> vehicle.code()).toList(), "By code");
+        assertEquals(List.of(true, false), team.vehicles().stream().map(vehicle -> vehicle.main()).toList(), "The first by code is the main one");
+        assertEquals(first.id(), team.defaultVehicle().id());
+        DomainEvent created = events.only("team.created");
+        assertEquals(List.of(Map.of("id", first.id().toString(), "code", first.code(), "main", true),
+                Map.of("id", third.id().toString(), "code", third.code(), "main", false)), created.values().get("vehicles"));
+        assertEquals(Map.of("id", first.id().toString(), "code", first.code()), created.values().get("defaultVehicle"));
+        assertEquals(team.vehicles(), units.findById(team.id()).vehicles());
+
+        VehicleResponse fourth = fleetVehicle();
+        OrganizationUnitResponse withMain = units.create(teamRequest(supervision, person(PersonCategory.TEAM_LEADER).id(), linemen(2),
+                Set.of(), Set.of(second.id(), fourth.id()), fourth.id()));
+        assertEquals(fourth.id(), withMain.defaultVehicle().id());
+        assertEquals(Set.of(fourth.id()), withMain.vehicles().stream().filter(vehicle -> vehicle.main()).map(vehicle -> vehicle.id())
+                .collect(Collectors.toSet()));
+
+        VehicleResponse only = fleetVehicle();
+        OrganizationUnitResponse asBefore = units.create(teamRequest(supervision, person(PersonCategory.TEAM_LEADER).id(), linemen(2),
+                Set.of(), null, only.id()));
+        assertEquals(List.of(only.id()), asBefore.vehicles().stream().map(vehicle -> vehicle.id()).toList(), "As the clients of before send it");
+        assertTrue(asBefore.vehicles().getFirst().main());
+        assertNull(units.findById(supervision).vehicles(), "Only a team has them");
+    }
+
+    /**
+     * Un vehiculo es de un solo equipo activo (409 {@code UNI-001}, diciendo de cual). Las filas de un equipo
+     * desactivado se quedan y no cuentan: otro puede tomar su vehiculo, y entonces el equipo vuelve con otro.
+     * Un vehiculo de un equipo activo, sea o no el principal, no se retira.
+     */
+    @Test
+    void aVehicleWorksWithOneActiveTeamAtATimeAndIsNotRetiredWhileItDoes() {
+        UUID supervision = supervision(Set.of()).id();
+        VehicleResponse shared = fleetVehicle();
+        VehicleResponse second = fleetVehicle();
+        OrganizationUnitResponse owner = units.create(teamRequest(supervision, person(PersonCategory.TEAM_LEADER).id(), linemen(2), Set.of(),
+                Set.of(shared.id(), second.id()), null));
+
+        OrganizationRuleException taken = assertThrows(OrganizationRuleException.class, () -> units.create(teamRequest(supervision,
+                person(PersonCategory.TEAM_LEADER).id(), linemen(2), Set.of(), Set.of(shared.id()), null)));
+        assertTrue(taken.getMessage().contains("Vehicle " + shared.code() + " is a vehicle of team " + owner.code()), taken.getMessage());
+        var response = new GlobalExceptionHandler().handleStateConflict(taken, new MockHttpServletRequest());
+        assertEquals(409, response.getStatusCode().value());
+        assertEquals("UNI-001", response.getBody().errorCode());
+        OrganizationUnitResponse other = team(supervision, person(PersonCategory.TEAM_LEADER).id(), linemen(2), Set.of());
+        UUID otherVehicle = other.defaultVehicle().id();
+        assertThrows(OrganizationRuleException.class, () -> units.patch(other.id(),
+                MergePatch.of(vehiclesUpdate(Set.of(otherVehicle, shared.id()), null))));
+        assertThrows(OrganizationRuleException.class, () -> units.patch(other.id(), MergePatch.of(vehiclesUpdate(null, second.id()))),
+                "Also as the clients of before send it");
+
+        FleetRuleException inATeam = assertThrows(FleetRuleException.class, () -> vehicles.deactivate(shared.id()));
+        assertTrue(inATeam.getMessage().contains("is a vehicle of team " + owner.code()), inATeam.getMessage());
+        assertThrows(FleetRuleException.class, () -> vehicles.deactivate(second.id()), "The one that is not the main one neither");
+
+        units.deactivate(owner.id());
+        assertEquals(2, units.findById(owner.id()).vehicles().size(), "The rows of a deactivated team stay");
+        OrganizationUnitResponse took = units.patch(other.id(), MergePatch.of(vehiclesUpdate(Set.of(otherVehicle, shared.id()), null)));
+        assertEquals(Set.of(otherVehicle, shared.id()), took.vehicles().stream().map(vehicle -> vehicle.id()).collect(Collectors.toSet()));
+
+        OrganizationRuleException back = assertThrows(OrganizationRuleException.class, () -> units.patch(owner.id(), MergePatch.of(
+                new OrganizationUnitUpdateRequest(null, null, null, null, null, true, linemen(2), null, null, null))),
+                "Its vehicle now works with another team");
+        assertTrue(back.getMessage().contains(other.code()), back.getMessage());
+        vehicles.deactivate(second.id());
+        VehicleResponse fresh = fleetVehicle();
+        OrganizationUnitResponse returned = units.patch(owner.id(), MergePatch.of(new OrganizationUnitUpdateRequest(null, null, null, null,
+                null, true, linemen(2), null, null, Set.of(fresh.id()))));
+        assertTrue(returned.active());
+        assertEquals(List.of(fresh.id()), returned.vehicles().stream().map(vehicle -> vehicle.id()).toList());
+        assertEquals(fresh.id(), returned.defaultVehicle().id());
+    }
+
+    /**
+     * Los vehiculos de un equipo se sustituyen, no se vacian. {@code vehicleIds} es el conjunto entero y el
+     * principal se queda si sigue; solo {@code defaultVehicleId} cambia el principal si el vehiculo ya es del
+     * equipo y, si no, lo deja como su unico vehiculo. Un equipo de antes sin vehiculo sigue editandose.
+     */
+    @Test
+    void theVehiclesOfATeamAreReplacedNeverEmptiedAndATeamOfBeforeWithoutAnyIsStillEdited() {
+        UUID supervision = supervision(Set.of()).id();
+        List<VehicleResponse> fleet = new ArrayList<>(List.of(fleetVehicle(), fleetVehicle(), fleetVehicle(), fleetVehicle()));
+        fleet.sort(Comparator.comparing(VehicleResponse::code));
+        UUID a = fleet.get(0).id();
+        UUID b = fleet.get(1).id();
+        UUID c = fleet.get(2).id();
+        UUID d = fleet.get(3).id();
+        OrganizationUnitResponse team = units.create(teamRequest(supervision, person(PersonCategory.TEAM_LEADER).id(), linemen(2), Set.of(),
+                Set.of(a, b), b));
+        assertEquals(b, team.defaultVehicle().id());
+
+        events.clear();
+        OrganizationUnitResponse replaced = units.patch(team.id(), MergePatch.of(vehiclesUpdate(Set.of(b, c), null)));
+        assertEquals(List.of(b, c), replaced.vehicles().stream().map(vehicle -> vehicle.id()).toList());
+        assertEquals(b, replaced.defaultVehicle().id(), "The main one stays while it is still in the team");
+        DomainEvent updated = events.only("team.updated");
+        assertEquals(List.of(fleet.get(1).code(), fleet.get(2).code()),
+                ((List<?>) updated.values().get("vehicles")).stream().map(vehicle -> ((Map<?, ?>) vehicle).get("code")).toList());
+        assertEquals(b.toString(), ((Map<?, ?>) updated.values().get("defaultVehicle")).get("id"));
+        vehicles.deactivate(a);
+
+        OrganizationUnitResponse otherMain = units.patch(team.id(), MergePatch.of(vehiclesUpdate(null, c)));
+        assertEquals(List.of(b, c), otherMain.vehicles().stream().map(vehicle -> vehicle.id()).toList(), "Already in the team: only the main one changes");
+        assertEquals(c, otherMain.defaultVehicle().id());
+        assertEquals(List.of(false, true), otherMain.vehicles().stream().map(vehicle -> vehicle.main()).toList());
+
+        OrganizationUnitResponse withoutMain = units.patch(team.id(), MergePatch.of(vehiclesUpdate(Set.of(b, d), null)));
+        assertEquals(b, withoutMain.defaultVehicle().id(), "The main one left: the first by code takes its place");
+        OrganizationUnitResponse onlyOne = units.patch(team.id(), MergePatch.of(vehiclesUpdate(null, c)));
+        assertEquals(List.of(c), onlyOne.vehicles().stream().map(vehicle -> vehicle.id()).toList(), "Not in the team: its only vehicle, as before");
+        assertThrows(ValidationException.class, () -> units.patch(team.id(), MergePatch.of(vehiclesUpdate(Set.of(b), d))));
+
+        assertThrows(ValidationException.class, () -> units.patch(team.id(), new MergePatch<>(vehiclesUpdate(null, null),
+                Set.of("defaultVehicleId"))), "Replaced, never emptied");
+        assertThrows(ValidationException.class, () -> units.patch(team.id(), new MergePatch<>(vehiclesUpdate(null, null), Set.of("vehicleIds"))));
+        assertThrows(ValidationException.class, () -> units.patch(team.id(), MergePatch.of(vehiclesUpdate(Set.of(), null))));
+        assertEquals(List.of(c), units.findById(team.id()).vehicles().stream().map(vehicle -> vehicle.id()).toList());
+        assertThrows(ValidationException.class, () -> units.patch(supervision, MergePatch.of(vehiclesUpdate(Set.of(d), null))),
+                "Only a team has vehicles");
+
+        // Un equipo de antes de V16, sin vehiculo: nada le obliga a tener uno mientras no se le de.
+        jdbc.update("delete from team_vehicle where team_id = ?", team.id());
+        jdbc.update("update organization_unit set default_vehicle_id = null where id = ?", team.id());
+        OrganizationUnitResponse renamed = units.patch(team.id(), MergePatch.of(updateRequest("Renamed", null, null)));
+        assertEquals("Renamed", renamed.name());
+        assertEquals(List.of(), renamed.vehicles());
+        assertNull(renamed.defaultVehicle());
+        assertNull(units.patch(team.id(), new MergePatch<>(vehiclesUpdate(null, null), Set.of("defaultVehicleId"))).defaultVehicle(),
+                "Emptying what is already empty is nothing");
+        assertEquals(d, units.patch(team.id(), MergePatch.of(vehiclesUpdate(null, d))).defaultVehicle().id());
+    }
+
+    /**
+     * La carrera que ningun indice ve, porque «activo» esta en la fila del equipo: dos equipos toman a la vez
+     * el mismo vehiculo. Otra transaccion retiene la fila del vehiculo hasta que las dos peticiones la esperan
+     * (cada una con su equipo ya bloqueado): al soltarla, la primera confirma y la segunda lee lo que dejo.
+     */
+    @Test
+    void twoTeamsTakingTheSameVehicleAtTheSameTimeLetsOnlyOneThrough() throws Exception {
+        UUID supervision = supervision(Set.of()).id();
+        OrganizationUnitResponse teamX = team(supervision, person(PersonCategory.TEAM_LEADER).id(), linemen(2), Set.of());
+        OrganizationUnitResponse teamY = team(supervision, person(PersonCategory.TEAM_LEADER).id(), linemen(2), Set.of());
+        VehicleResponse contested = fleetVehicle();
+
+        CountDownLatch holding = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger holderPid = new AtomicInteger();
+        List<Future<OrganizationUnitResponse>> attempts = new ArrayList<>();
+        try (ExecutorService threads = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<?> holder = threads.submit(() -> new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+                holderPid.set(jdbc.queryForObject("select pg_backend_pid() from vehicle where id = ? for update", Integer.class,
+                        contested.id()));
+                holding.countDown();
+                await(release);
+            }));
+            try {
+                await(holding);
+                for (OrganizationUnitResponse team : List.of(teamX, teamY)) {
+                    attempts.add(threads.submit(() -> {
+                        authenticateAs("recursos.gestor");
+                        return units.patch(team.id(), MergePatch.of(vehiclesUpdate(Set.of(team.defaultVehicle().id(), contested.id()), null)));
+                    }));
+                }
+                waitUntil(() -> jdbc.queryForObject("""
+                        select count(*) from pg_stat_activity a
+                        where ? = any(pg_blocking_pids(a.pid))
+                           or exists (select 1 from unnest(pg_blocking_pids(a.pid)) blocker where ? = any(pg_blocking_pids(blocker)))
+                        """, Integer.class, holderPid.get(), holderPid.get()) == 2);
+            } finally {
+                release.countDown();
+            }
+            holder.get(20, TimeUnit.SECONDS);
+        }
+
+        List<OrganizationUnitResponse> accepted = new ArrayList<>();
+        List<Throwable> refused = new ArrayList<>();
+        for (Future<OrganizationUnitResponse> attempt : attempts) {
+            try {
+                accepted.add(attempt.get());
+            } catch (java.util.concurrent.ExecutionException failed) {
+                refused.add(failed.getCause());
+            }
+        }
+        assertEquals(1, accepted.size(), "Exactly one of the two goes through: " + refused);
+        assertEquals(1, refused.size());
+        OrganizationRuleException rule = assertInstanceOf(OrganizationRuleException.class, refused.getFirst());
+        var response = new GlobalExceptionHandler().handleStateConflict(rule, new MockHttpServletRequest());
+        assertEquals(409, response.getStatusCode().value());
+        assertEquals("UNI-001", response.getBody().errorCode());
+        assertEquals(1, jdbc.queryForObject("select count(*) from team_vehicle where vehicle_id = ?", Integer.class, contested.id()));
+        assertEquals(2, accepted.getFirst().vehicles().size());
+    }
+
+    /** El ejemplo de mto-users con su usuario cambiado por el de este test. */
+    private static IncomingEvent usersContractEvent(String name, String userId, String username) {
+        try (java.io.InputStream json = BusinessLayerTest.class.getResourceAsStream("/contracts/mto-users/" + name + ".json")) {
+            String text = new String(java.util.Objects.requireNonNull(json, name).readAllBytes(), java.nio.charset.StandardCharsets.UTF_8)
+                    .replace("2f1c9d1e-0000-4000-8000-000000000001", userId)
+                    .replace("ana.nueva", username);
+            @SuppressWarnings("unchecked")
+            Map<String, Object> message = tools.jackson.databind.json.JsonMapper.builder().build().readValue(text, Map.class);
+            assertEquals("mto-users", message.get("origin"));
+            @SuppressWarnings("unchecked")
+            Map<String, Object> data = (Map<String, Object>) message.get("data");
+            @SuppressWarnings("unchecked")
+            Map<String, Object> values = (Map<String, Object>) data.get("values");
+            return new IncomingEvent((String) data.get("entityName"), (String) data.get("entityId"), (String) data.get("eventName"), values);
+        } catch (java.io.IOException failure) {
+            throw new java.io.UncheckedIOException(failure);
+        }
+    }
+
+    private static IncomingEventContext usersContext() {
+        return new IncomingEventContext("mto-users", null, UUID.randomUUID().toString());
     }
 
     // ------------------------------------------------------------------------ fixtures
@@ -2271,6 +2835,7 @@ class BusinessLayerTest extends PostgreSQLTestContainer {
 
     private PersonResponse person(PersonCategory category) {
         String suffix = random();
+        directory.register("user." + suffix);
         return people.create(new PersonRequest("P" + suffix, "Test", category, null, "user." + suffix, null, null, null, null));
     }
 
@@ -2299,20 +2864,41 @@ class BusinessLayerTest extends PostgreSQLTestContainer {
     private OrganizationUnitResponse supervision(Set<Long> executionPackages) {
         PersonResponse supervisor = person(PersonCategory.SUPERVISOR);
         return units.create(new OrganizationUnitRequest("S" + random(), "Supervision", OrganizationUnitKind.SUPERVISION, null,
-                MAINTENANCE_DEPARTMENT, supervisor.id(), executionPackages, null, null, null));
+                MAINTENANCE_DEPARTMENT, supervisor.id(), executionPackages, null, null, null, null));
     }
 
     private OrganizationUnitResponse team(UUID parent, UUID leader, List<UUID> linemen, Set<Long> executionPackages) {
         return units.create(teamRequest(parent, leader, linemen, executionPackages));
     }
 
-    private static OrganizationUnitRequest teamRequest(UUID parent, UUID leader, List<UUID> linemen, Set<Long> executionPackages) {
+    /** Un equipo nace con su vehiculo: cada peticion trae uno nuevo de la flota, que no es de ningun otro. */
+    private OrganizationUnitRequest teamRequest(UUID parent, UUID leader, List<UUID> linemen, Set<Long> executionPackages) {
+        return teamRequest(parent, leader, linemen, executionPackages, Set.of(fleetVehicle().id()), null);
+    }
+
+    private static OrganizationUnitRequest teamRequest(UUID parent, UUID leader, List<UUID> linemen, Set<Long> executionPackages,
+                                                       Set<UUID> vehicleIds, UUID defaultVehicleId) {
         return new OrganizationUnitRequest("T" + random(), "Team", OrganizationUnitKind.TEAM, null, parent, leader, executionPackages,
-                null, linemen, null);
+                defaultVehicleId, linemen, null, vehicleIds);
+    }
+
+    private static volatile UUID fleetVehicleTypeId;
+
+    /** Un vehiculo de solo via de un modelo comun a todos los casos: lo que un equipo necesita para nacer. */
+    private VehicleResponse fleetVehicle() {
+        if (fleetVehicleTypeId == null) {
+            fleetVehicleTypeId = types.create(typeRequest(VehicleMobility.RAIL_ONLY, VehicleCategory.CATENARY_TOWER_CAR, null, false,
+                    Set.of())).id();
+        }
+        return vehicles.create(vehicleRequest(fleetVehicleTypeId, null, null));
     }
 
     private static OrganizationUnitUpdateRequest updateRequest(String name, UUID head, Set<Long> executionPackages) {
-        return new OrganizationUnitUpdateRequest(name, null, head, executionPackages, null, null, null, null, null);
+        return new OrganizationUnitUpdateRequest(name, null, head, executionPackages, null, null, null, null, null, null);
+    }
+
+    private static OrganizationUnitUpdateRequest vehiclesUpdate(Set<UUID> vehicleIds, UUID defaultVehicleId) {
+        return new OrganizationUnitUpdateRequest(null, null, null, null, defaultVehicleId, null, null, null, null, vehicleIds);
     }
 
     private static VehicleTypeRequest typeRequest(VehicleMobility mobility, VehicleCategory category, RailGearType railGear,
@@ -2584,19 +3170,19 @@ class BusinessLayerTest extends PostgreSQLTestContainer {
     }
 
     /**
-     * Las nueve gemelas de Envers tienen su indice por (id, rev) (V14): el historial de una fila filtra
+     * Las diez gemelas de Envers tienen su indice por (id, rev) (V14): el historial de una fila filtra
      * por id, y su clave primaria empieza por rev.
      */
     @Test
     void everyAuditTwinHasItsIndexByEntityAndRevision() {
         for (String table : List.of("person", "organization_unit", "team_member", "vehicle", "person_qualification", "vehicle_document",
-                "instrument", "person_absence", "vehicle_repair")) {
+                "instrument", "person_absence", "vehicle_repair", "team_vehicle")) {
             String definition = jdbc.queryForObject("select indexdef from pg_indexes where schemaname = current_schema() and indexname = ?",
                     String.class, "idx_" + table + "_aud_id_rev");
             assertTrue(definition.endsWith("ON " + jdbc.queryForObject("select current_schema()", String.class) + "." + table + "_aud USING btree (id, rev)"),
                     definition);
         }
-        assertEquals(9, jdbc.queryForObject("""
+        assertEquals(10, jdbc.queryForObject("""
                 select count(*) from information_schema.tables
                  where table_schema = current_schema() and table_name like '%\\_aud' and table_name <> 'organization_unit_execution_package_aud'
                 """, Integer.class), "A new audited table adds its index here and in its migration");

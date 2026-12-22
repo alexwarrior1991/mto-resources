@@ -9,6 +9,9 @@ import jakarta.validation.constraints.Size;
 /**
  * Alta de una persona. El codigo ({@code PER-000001}) lo pone el servicio. {@code username} es su
  * {@code preferred_username} de Keycloak si entra en las aplicaciones; un operario sin login no lo lleva.
+ * Tiene que existir en Keycloak (400 {@code PER-001} en {@code username} si no, o si es una cuenta de
+ * servicio; 503 {@code KCK-503} si Keycloak no responde): el servicio guarda su id y si esta activo.
+ * {@code keycloakUserId} se sigue aceptando y se ignora: manda el de Keycloak.
  *
  * <p>Ejemplo, {@code POST /people}:</p>
  * <pre>{@code

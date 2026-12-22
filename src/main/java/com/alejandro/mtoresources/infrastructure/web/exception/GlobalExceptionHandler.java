@@ -13,6 +13,7 @@ import com.alejandro.mtoresources.application.exception.QualificationRuleExcepti
 import com.alejandro.mtoresources.application.exception.RepairRuleException;
 import com.alejandro.mtoresources.application.exception.StaleVersionException;
 import com.alejandro.mtoresources.application.exception.TooManyOperationsException;
+import com.alejandro.mtoresources.application.exception.UnknownUserException;
 import com.alejandro.mtoresources.application.exception.ValidationException;
 import jakarta.persistence.OptimisticLockException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -141,6 +142,15 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ApiErrorResponse> handleDataIntegrity(DataIntegrityViolationException exception, HttpServletRequest request) {
         LOGGER.warn("Data integrity violation for {} {}: {}", request.getMethod(), request.getRequestURI(), exception.getMostSpecificCause().getMessage());
         return clientErrorResponse(HttpStatus.CONFLICT, "The change conflicts with the stored data.", "APP-409", List.of(), request);
+    }
+
+    /** 400 PER-001: el usuario de una persona no existe en Keycloak o es una cuenta de servicio; el error, en su campo. */
+    @ExceptionHandler(UnknownUserException.class)
+    public ResponseEntity<ApiErrorResponse> handleUnknownUser(UnknownUserException exception, HttpServletRequest request) {
+        String errorCode = BusinessErrorCodeResolver.resolve(exception);
+        LOGGER.warn("Business exception {} for {} {}: {}", errorCode, request.getMethod(), request.getRequestURI(), exception.getMessage());
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(errorResponse(HttpStatus.BAD_REQUEST, exception.getMessage(), errorCode,
+                List.of(new ValidationError(UnknownUserException.FIELD, exception.getMessage())), request));
     }
 
     @ExceptionHandler(ValidationException.class)

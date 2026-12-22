@@ -7,10 +7,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 MTO Resources: a Spring Boot 4.1 / Java 25 API for the **people, the organization and the fleet** of
 the MTO domain (railway catenary), shared by `mto-maintenance` and by `mto-production` (the progress control of the construction works, which
 keeps a snapshot of the `CONSTRUCTION` teams from the `team` events).
-Every person has a record (with or without a Keycloak user) and a category (`WORKER`, `TEAM_LEADER`,
+Every person has a record (with or without a Keycloak user; a user, when it has one, that exists in the realm) and a category (`WORKER`, `TEAM_LEADER`,
 `SUPERVISOR`, `CHIEF_SUPERVISOR`, `CHIEF_MAINTENANCE`, `CHIEF_CONSTRUCTION`, `PROJECT_MANAGER`); the
 organization is a tree (project → department → chief supervision → supervision → team) where **a team
-works in one vehicle with one team leader, always, and 2 to 6 linemen**; the fleet is rail-only,
+works in vehicles of the fleet (at least one, one of them the main one) with one team leader, always, who has a user, and 2 to 6 linemen**; the fleet is rail-only,
 road-rail and road-only vehicles of a model, with where each one is at every moment, and the calibrated
 instruments. What expires (the qualifications of every person, the documents of every vehicle, the
 calibration of every instrument) is kept here with its dates and warned about every day; whether
@@ -25,9 +25,10 @@ persistence code.
 track and station ids of `mto-configuration` are plain `bigint`s here, without a foreign key; of its
 masters only the track access points are kept, as a snapshot fed by its master-data channel. What it
 needs from `mto-maintenance` (where the vehicles of a shift went) arrives by RabbitMQ, and what
-`mto-maintenance` needs from here (teams, crews, vehicles) leaves by RabbitMQ. **The only call it makes**
-is reading Keycloak for the discrepancy report (`KeycloakDirectory`, the read-only service account
-`mto-resources-svc`): it never writes the realm.
+`mto-maintenance` needs from here (teams, crews, vehicles) leaves by RabbitMQ; what happens to a user in
+`mto-users` (deleted, disabled, enabled) arrives by RabbitMQ too. **The only call it makes** is reading
+Keycloak (`KeycloakDirectory`, the read-only service account `mto-resources-svc`), for the discrepancy
+report and for the user of a person whose `username` is set: it never writes the realm.
 
 ⚠️ The local infrastructure (PostgreSQL, RabbitMQ, Keycloak, the trace collector) is brought up by
 `mto-platform`. `compose.yaml` here holds **only the application**.
@@ -89,6 +90,24 @@ Three layers under `com.alejandro.mtoresources`, the same split as `mto-maintena
 
 ### Rules that must not be broken
 
+- **The user of a person is looked up in Keycloak before the transaction, never inside it.**
+  `PersonServiceImpl.create`/`update`/`patch` are not `@Transactional`: when the `username` is set or
+  changes they read the user first (`KeycloakDirectory.findUserByUsername` through `KeycloakReads.within`,
+  the report's deadline; no row locked, no connection held) and then write in a `TransactionTemplate`.
+  No such user, or a `service-account-*`: 400 `PER-001` on `username`; Keycloak not answering: 503
+  `KCK-503` and nothing written, never a username taken unverified. `keycloakUserId` and `userEnabled`
+  (`V15`) are what Keycloak says (the request's `keycloakUserId` is ignored), emptied with the username,
+  and kept up to date by `UserAccountEventHandler` from the `mto-users` events. The usernames of before
+  stay unverified until set again; the report's `withoutActiveUser` lists what does not match.
+- **Whoever is given a unit to lead from now on has a username** (`requireHead`, 409 `UNI-001`: creating
+  a unit, a new head, a team that comes back); a lineman may have none, and whoever already led stays.
+- **A team has its vehicles in `team_vehicle`** (`V16`), one of them the main one, mirrored in
+  `default_vehicle_id` by `OrganizationUnitServiceImpl.writeVehicles`, the only writer. A team created
+  from now on has at least one (400); the set is replaced, never emptied; the teams of before without
+  any keep working. A vehicle exists, is active and **works with one active team at a time** (409
+  `UNI-001`): no index can say it ("active" is on the team row, and a deactivated team keeps its rows),
+  so it is decided with the vehicle rows locked in id order (`OrganizationLookups.lockVehicles`),
+  **after the units and the people**. A vehicle of an active team is not retired (409 `VEH-001`).
 - **A team is born complete and never leaves the crew rule**: created with its `headPersonId` and 2 to 6
   `memberPersonIds` (400 otherwise); its leader is replaced, never emptied; `POST /members` with 6 and
   `leave` with 2 are 409 `UNI-001`; several change at once through `PUT /members`. The counts are made
@@ -101,7 +120,8 @@ Three layers under `com.alejandro.mtoresources`, the same split as `mto-maintena
   rows in id order (`OrganizationLookups.lockPeople`) before reading their other role. **The lock order is
   one for the whole service: units first (the one being changed, then teams in id order, `lockTeams`),
   people after, in id order** (`lockPeople`, or `findByIdForUpdate` for a single one, as `PersonService.patch`,
-  the qualifications and the absences do). Never a unit with a person already locked.
+  the qualifications, the absences and `UserAccountEventHandler` do), **the vehicles of a team last, in id
+  order** (`lockVehicles`). Never a unit with a person already locked.
 - **Every transaction that publishes a `team.updated` locks those team rows in id order first**
   (`OrganizationLookups.lockTeams`), before building the view; the same for the vehicles of a model, for
   the people who hold a qualification type, for the person whose qualifications change and the vehicle
@@ -194,7 +214,8 @@ denied. A new role goes to `SecurityRoles` **and** `keycloak/mto-resources-parti
 
 ### Messaging
 
-Publishes `person` (with all its `qualifications` and its `unavailable` periods), `team`, `vehicle` (with
+Publishes `person` (with all its `qualifications`, its `unavailable` periods, and `userId`/`userEnabled` of its
+Keycloak user), `team` (with its `vehicles [{id, code, main}]` and the `userId` of every person it names), `vehicle` (with
 all its `documents`, its `unavailable` periods and the qualification its model asks of the driver) and `instrument` (`created`/`updated`/`deactivated`), and the
 daily expiry warnings `qualification`, `vehicle-document` and `calibration` (`expiring`/`expired`), on
 `mto.resources.exchange` through the outbox, inside the business transaction (the relay renews the claim
@@ -204,7 +225,7 @@ attempt at the claim, so a poison message ends `FAILED` too, and drains what the
 writes the `sequenceNumber`; `docs/06-messaging.md`, `OutboxRelayDataJpaTest`); declares no queue (`mto-maintenance` and
 `mto-notification` declare theirs). What `republish` publishes carries `republished: true`, and a vehicle
 event says whether that change moved its availability (`availabilityChanged`): `mto-notification` notices
-people of changes, not of republications nor of every note. Its three consumer queues and their DLQs
+people of changes, not of republications nor of every note. Its four consumer queues and their DLQs
 are `classic` by default and `quorum` with `app.rabbitmq.queues.type`, as on OpenShift, with
 `x-delivery-limit` 5 (`ConsumerQueueProperties`, which declares them exactly as before when `classic`,
 because a new argument on an existing queue is refused by the broker). Consumes
@@ -216,7 +237,14 @@ points of `mto-configuration` (`mto.master-data.track-access-point.*` only, on `
 `mto.resources.master-data.queue`, `app.rabbitmq.master-data.*`, `MasterDataEventConsumer` →
 `TrackAccessPointMasterDataHandler`): the master-data envelope says `data.operation`, which becomes the
 `eventName` (`created`/`updated`/`deleted`) of the common inbox and dispatcher (`source_service = mto-configuration`).
-That queue need not exist before `mto-configuration` publishes (other queues are bound to `mto.master-data.#`),
+And the accounts of `mto-users` (`mto.users.user.deleted|disabled|enabled` only, on `mto.users.exchange`,
+queue `mto.resources.users.queue`, `app.rabbitmq.users.*`, `UsersEventConsumer` → `UserAccountEventHandler`,
+`source_service = mto-users`): the person of that user (by `keycloakUserId`, else by a username not linked
+to another id) loses its user or changes `userEnabled`, with the teams and the person locked in the
+service's order, and publishes `person.updated` (and `team.updated` when the team's view of them changed).
+Those writes leave a state, so they are idempotent without a watermark; `mto-users` has no outbox, so the
+report is the safety net.
+The master-data queue need not exist before `mto-configuration` publishes (other queues are bound to `mto.master-data.#`),
 but what was published before it is loaded by republishing the access points there. The common inbox is purged once a day (`InboxPurgeService`,
 `configuration/inbox`, `app.inbox.*`, the piece of `mto-maintenance`): `PROCESSED` rows after `retention`
 (30 days, from `processed_at`), `FAILED` ones after `failed-retention` (90 days), in batches with `skip
@@ -226,8 +254,9 @@ point; a location recorded once per vehicle, reference and time, and a position 
 `docs/06-messaging.md`, *The inbox forgets*): a new consumed source needs its own before its rows may be
 forgotten. **Keys are only added**; a new key or event changes its example in
 `docs/messaging/examples/` in the same commit. The other way round, the shift examples of
-`mto-maintenance` (`contracts/mto-maintenance/`), the position of `mto-field` (`contracts/mto-field/`) and the
-access point of `mto-configuration` (`contracts/mto-configuration/`) are copied in `src/test/resources/contracts/`
+`mto-maintenance` (`contracts/mto-maintenance/`), the position of `mto-field` (`contracts/mto-field/`) the
+access point of `mto-configuration` (`contracts/mto-configuration/`) and the three account events of `mto-users`
+(`contracts/mto-users/`, written here in its envelope because it versions no example of them) are copied in `src/test/resources/contracts/`
 and `BusinessLayerTest` runs them through the real handler: a change of those examples is copied here in the
 same change.
 
@@ -242,9 +271,10 @@ looks only at the events about its own ids). `DomainModelTest`, `ApiAuthorizatio
 on the real routes, and the `@PreAuthorize` of every real `PUT`/`PATCH` whose body can say
 `active=false`), `SecurityLayerTest`, `MessagingLayerTest` (the consumer), `MessagingContractExamplesTest`,
 `JpaEntityModelTest`, `KeycloakClientTest` (the Admin API against a `MockRestServiceServer`: the pages and
-their cap, a missing role, `KCK-503`; and the client as the configuration wires it against a local server: a
+their cap, a missing role, a user by its exact username, `KCK-503`; and the client as the configuration wires it against a local server: a
 token endpoint that accepts and never answers, and the token client with timeouts still speaking OAuth2; in
-`BusinessLayerTest` the report runs on a `@Primary` `FakeKeycloakDirectory`, and its deadline on a directory
+`BusinessLayerTest` the report and the user of every person run on a `@Primary` `FakeKeycloakDirectory` (its `person()`
+fixture registers the user, and every team fixture gets a vehicle of its own), and its deadline on a directory
 that never answers). The JWK Set that never answers is a method of `SecurityLayerTest`, the 503 `APP-503` of
 `ApiAuthorizationRulesTest` (the class with the real exception handler) and the pool's timeout of
 `MtoResourcesApplicationTests`.

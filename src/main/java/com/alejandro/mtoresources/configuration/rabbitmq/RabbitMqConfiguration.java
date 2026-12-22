@@ -6,11 +6,13 @@ import com.alejandro.mtoresources.infrastructure.messaging.rabbitmq.FieldEventCo
 import com.alejandro.mtoresources.infrastructure.messaging.rabbitmq.MaintenanceEventConsumer;
 import com.alejandro.mtoresources.infrastructure.messaging.rabbitmq.MasterDataEventConsumer;
 import com.alejandro.mtoresources.infrastructure.messaging.rabbitmq.RabbitListenerContainerFactoryNames;
+import com.alejandro.mtoresources.infrastructure.messaging.rabbitmq.UsersEventConsumer;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.amqp.core.Binding;
 import org.springframework.amqp.core.BindingBuilder;
+import org.springframework.amqp.core.Declarables;
 import org.springframework.amqp.core.DirectExchange;
 import org.springframework.amqp.core.Queue;
 import org.springframework.amqp.core.TopicExchange;
@@ -28,8 +30,8 @@ import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Declares the exchange of this service and the queues of what it consumes: the shifts of
- * {@code mto-maintenance}, the positions of {@code mto-field} and the track access points of
- * {@code mto-configuration}.
+ * {@code mto-maintenance}, the positions of {@code mto-field}, the track access points of
+ * {@code mto-configuration} and the user accounts of {@code mto-users}.
  *
  * <p>Como consumidor, {@code mto-resources} declara sus propias colas, con su DLX, su DLQ y el binding
  * contra el exchange de cada emisor, porque una cola pertenece a quien la consume.
@@ -51,7 +53,7 @@ import tools.jackson.databind.json.JsonMapper;
 @Configuration
 @RequiredArgsConstructor
 @EnableConfigurationProperties({MaintenanceRabbitProperties.class, FieldRabbitProperties.class, MasterDataRabbitProperties.class,
-        ResourcesEventsProperties.class, ConsumerQueueProperties.class})
+        UsersRabbitProperties.class, ResourcesEventsProperties.class, ConsumerQueueProperties.class})
 @ConditionalOnProperty(prefix = "app.rabbitmq", name = "enabled", havingValue = "true", matchIfMissing = true)
 public class RabbitMqConfiguration {
 
@@ -60,8 +62,9 @@ public class RabbitMqConfiguration {
     private final MaintenanceRabbitProperties properties;
     private final FieldRabbitProperties fieldProperties;
     private final MasterDataRabbitProperties masterDataProperties;
+    private final UsersRabbitProperties usersProperties;
     private final ResourcesEventsProperties eventsProperties;
-    /** Clásicas o quorum, las tres colas que consume y sus DLQ. */
+    /** Clásicas o quorum, las cuatro colas que consume y sus DLQ. */
     private final ConsumerQueueProperties queues;
 
     /**
@@ -264,6 +267,68 @@ public class RabbitMqConfiguration {
     public Binding masterDataDeadLetterBinding(Queue masterDataDeadLetterQueue, DirectExchange masterDataDeadLetterExchange) {
         return BindingBuilder.bind(masterDataDeadLetterQueue).to(masterDataDeadLetterExchange)
                 .with(masterDataProperties.deadLetterRoutingKey());
+    }
+
+    /**
+     * Exchange de {@code mto-users}, redeclarado con los atributos del emisor (topic, durable), y la cola de
+     * este servicio con su descarte, atada solo a lo que le pasa a la cuenta de un usuario (borrada,
+     * desactivada, activada), una atadura por clave: es lo que cambia en la ficha de su persona. El exchange
+     * ya tiene la cola de mto-notification ({@code mto.users.#}), asi que el emisor no publica al vacio
+     * aunque esta cola aun no exista; lo que se publique antes no llega aqui, y lo dice el informe de
+     * discrepancias (los usuarios que ya no existen o estan desactivados).
+     */
+    @Bean
+    public TopicExchange usersExchange() {
+        return new TopicExchange(usersProperties.exchange(), true, false);
+    }
+
+    @Bean
+    public Queue usersQueue() {
+        return queues.queue(usersProperties.queue(), usersProperties.deadLetterExchange(), usersProperties.deadLetterRoutingKey());
+    }
+
+    @Bean
+    public Declarables usersBindings(Queue usersQueue, TopicExchange usersExchange) {
+        return new Declarables(usersProperties.routingKeys().stream()
+                .map(routingKey -> BindingBuilder.bind(usersQueue).to(usersExchange).with(routingKey))
+                .toList());
+    }
+
+    @Bean
+    public DirectExchange usersDeadLetterExchange() {
+        return new DirectExchange(usersProperties.deadLetterExchange(), true, false);
+    }
+
+    @Bean
+    public Queue usersDeadLetterQueue() {
+        return queues.deadLetterQueue(usersProperties.deadLetterQueue());
+    }
+
+    @Bean
+    public Binding usersDeadLetterBinding(Queue usersDeadLetterQueue, DirectExchange usersDeadLetterExchange) {
+        return BindingBuilder.bind(usersDeadLetterQueue).to(usersDeadLetterExchange).with(usersProperties.deadLetterRoutingKey());
+    }
+
+    /** La de los eventos de mto-users: la misma configuracion, en su propia factory. */
+    @Bean(RabbitListenerContainerFactoryNames.USERS)
+    public SimpleRabbitListenerContainerFactory usersRabbitListenerContainerFactory(
+            SimpleRabbitListenerContainerFactoryConfigurer configurer,
+            ConnectionFactory connectionFactory,
+            MessageConverter incomingEventMessageConverter) {
+        return listenerContainerFactory(configurer, connectionFactory, incomingEventMessageConverter);
+    }
+
+    /** Consumidor de las cuentas de usuario, con su interruptor ({@code app.rabbitmq.users.listener-enabled}). */
+    @Bean
+    @ConditionalOnProperty(
+            prefix = "app.rabbitmq.users", name = "listener-enabled",
+            havingValue = "true", matchIfMissing = true)
+    public UsersEventConsumer usersEventConsumer(
+            IncomingEventProcessor incomingEventProcessor,
+            MessagePayloadSignatureVerifier signatureVerifier) {
+        LOGGER.info("Users event consumer enabled: queue={}, boundTo={} with routingKeys={}, deadLetterQueue={}",
+                usersProperties.queue(), usersProperties.exchange(), usersProperties.routingKeys(), usersProperties.deadLetterQueue());
+        return new UsersEventConsumer(incomingEventProcessor, signatureVerifier);
     }
 
     /** Consumidor de los datos maestros, con su interruptor ({@code app.rabbitmq.master-data.listener-enabled}). */

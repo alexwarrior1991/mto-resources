@@ -5,7 +5,16 @@
 A `Person` is a record: code (`PER-000001`, from a sequence), names, optional employee number,
 optional `username` (their `preferred_username` in Keycloak, stored lowercase) and `keycloakUserId`,
 `category`, `employer` (`OWN` or `SUBCONTRACTOR`, then with its `company`), phone and `active`. The
-phone never leaves this service. A person is never deleted: deactivating one who leads a unit is 409
+phone never leaves this service. **The user of a person is one that exists in Keycloak**: when a
+`username` is set or changed it is looked up there (one exact read, before the transaction and without a
+row locked), and what is kept of it (`keycloakUserId`, and `userEnabled`, whether it can sign in) is what
+Keycloak says, never what the request says. A user that does not exist, or a `service-account-*` one, is
+400 `PER-001` on `username`; Keycloak not answering is 503 `KCK-503` and nothing is written (a username
+is never taken unverified); the same username is not looked up again, and emptying it empties the three.
+Afterwards the three follow `mto-users` (`06-messaging.md`): the user deleted leaves the person without
+user, disabled or enabled changes `userEnabled`. A username of before `V15` stays as it was, unverified
+(`keycloakUserId` and `userEnabled` null), until it is set again or an event names it; the discrepancy
+report lists what does not match. A person is never deleted: deactivating one who leads a unit is 409
 `UNI-001` (give the unit another head first); a lineman leaves their team that day, unless the team
 would drop below 2.
 
@@ -57,9 +66,21 @@ publishes `person.updated` with the whole list.
   unit never moves to another discipline. A project has none.
 - The **head** has the category of the level or above (a team, a team leader or above; a supervision,
   a supervisor or above...). A department is led by the chief of its discipline or the project manager.
-  Every level but a team may be vacant.
-- A unit has its EPs (`mto-configuration` ids). A team may have a **default vehicle**. No team has a
-  fixed base: vehicles are parked wherever they can be.
+  Every level but a team may be vacant. **Whoever is given a unit to lead from now on has a user** (a
+  `username`; 409 `UNI-001` when creating a unit, replacing its head or bringing a team back): the head
+  signs in, the linemen may not. Whoever already led stays, also if their user is deleted later.
+- A unit has its EPs (`mto-configuration` ids). **A team works in vehicles of the fleet**
+  (`team_vehicle`, `V16`): one or more, one of them the **main** one, which is its `defaultVehicle` as
+  before. A team created from now on has at least one (400); the teams of before without any keep
+  working and being edited. A vehicle of a team exists and is active (404 `VEH-404`, 409 `VEH-001`) and
+  **works with one active team at a time** (409 `UNI-001`, naming the other team; decided with the
+  vehicle rows locked in id order, after the units and the people, because "active" is on the team row
+  and no index sees it). `vehicleIds` is the whole set: the main one is `defaultVehicleId` (one of
+  them, 400 otherwise) or, unsaid, the one that already was if it stays, else the first by code. Only
+  `defaultVehicleId`, as the clients of before send it, makes that vehicle the main one if it already
+  is the team's and its only vehicle if not. The vehicles of a team are replaced, never emptied (400).
+  A deactivated team keeps its rows, which do not count: another team may take its vehicle, and then it
+  comes back only with others. No team has a fixed base: vehicles are parked wherever they can be.
 - A unit with active units under it is not deactivated. Changing the head or the parent of a unit
   republishes every team under it (their event carries their supervisor and chief supervisor).
 
@@ -118,7 +139,7 @@ every self-propelled vehicle is `mto-maintenance`.
 absent if rail-only), rail vehicle number (required if its model may run on open track, absent if
 road-only), serial, year, owner, operational status (`OPERATIONAL`, `LIMITED`, `UNDER_REPAIR`,
 `OUT_OF_SERVICE`, with a reason unless operational), odometer and engine hours. **Available** means
-active and `OPERATIONAL` or `LIMITED`. The default vehicle of an active team is not retired.
+active and `OPERATIONAL` or `LIMITED`. A vehicle of an active team, the main one or not, is not retired (409 `VEH-001`).
 
 A vehicle has its **documents** (`VehicleDocument`), **one per kind**: the road inspection, the rail
 inspection, the insurance, the crane and the platform certificates, other. Each has a reference,
@@ -278,10 +299,13 @@ profile of a worker, or with none. `GET /reports/position-discrepancies` reads f
 position profile directly (`mto-position-*`, the realm composites of `mto-platform`) and compares it with
 the category of every active person with a username: a profile that is not the one of their category,
 several, none, and users with
-a position profile and no active record here. It says, it does not fix: a stand-in may hold another
-profile on purpose. It is the only call this service makes, read-only, with the service account
+a position profile and no active record here; and, of every user of the realm, the active people whose
+username is not there or is disabled there (`withoutActiveUser`: the safety net of the `mto-users` events,
+which are best effort). It says, it does not fix: a stand-in may hold another
+profile on purpose. Keycloak is the only thing this service calls, read-only, with the service account
 `mto-resources-svc` (`view-users`, `query-users` and `view-realm` of `realm-management`); Keycloak down,
-the account refused or `app.keycloak.admin.enabled=false` is 503 `KCK-503`. So is a reading that does
+the account refused or `app.keycloak.admin.enabled=false` is 503 `KCK-503` (also when setting the
+username of a person, which reads the user under the same deadline). So is a reading that does
 not finish within `app.keycloak.admin.report-deadline` (12 s, the token and every page of every profile,
 below the gateway's 15 s) or a profile with more than `app.keycloak.admin.max-pages` pages (50, of 100
 users).

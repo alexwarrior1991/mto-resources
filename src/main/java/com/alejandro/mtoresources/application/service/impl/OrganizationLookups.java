@@ -12,6 +12,7 @@ import com.alejandro.mtoresources.infrastructure.persistence.repository.Organiza
 import com.alejandro.mtoresources.infrastructure.persistence.repository.OrganizationUnitRepository.UnitLink;
 import com.alejandro.mtoresources.infrastructure.persistence.repository.PersonRepository;
 import com.alejandro.mtoresources.infrastructure.persistence.repository.TeamMemberRepository;
+import com.alejandro.mtoresources.infrastructure.persistence.repository.TeamVehicleRepository;
 import com.alejandro.mtoresources.infrastructure.persistence.repository.VehicleRepository;
 import jakarta.persistence.EntityManager;
 import lombok.RequiredArgsConstructor;
@@ -44,8 +45,9 @@ import java.util.UUID;
  * <p><b>Orden de bloqueo.</b> Siempre el mismo, para que dos transacciones no se esperen la una a la
  * otra: primero las unidades (la que se modifica y despues los equipos, en orden de id,
  * {@link #lockTeams}) y <b>despues</b> las personas, en orden de id ({@link #lockPeople}, o
- * {@code PersonRepository.findByIdForUpdate} cuando es una sola). Nunca una unidad con una persona ya
- * bloqueada. Las personas se bloquean en todo camino que da un jefe o linemen a un equipo: «quien
+ * {@code PersonRepository.findByIdForUpdate} cuando es una sola) y, al final, los vehiculos que se dan a un
+ * equipo, en orden de id ({@link #lockVehicles}). Nunca una unidad con una persona ya bloqueada, ni una unidad
+ * o una persona con un vehiculo ya bloqueado. Las personas se bloquean en todo camino que da un jefe o linemen a un equipo: «quien
  * lidera un equipo activo no va de lineman en otro», y al reves, se comprueba entre dos equipos
  * distintos, asi que la fila que serializa esa comprobacion es la de la persona, no la de un equipo
  * (los indices unicos parciales cubren cada papel por separado, no el cruce).</p>
@@ -58,6 +60,7 @@ class OrganizationLookups {
     private final PersonRepository personRepository;
     private final TeamMemberRepository memberRepository;
     private final VehicleRepository vehicleRepository;
+    private final TeamVehicleRepository teamVehicleRepository;
     private final DomainEventPublisher events;
     private final EntityManager entityManager;
 
@@ -106,7 +109,8 @@ class OrganizationLookups {
         Person supervisor = nearest(team, OrganizationUnitKind.SUPERVISION).map(OrganizationUnit::getHead).orElse(null);
         Person chiefSupervisor = nearest(team, OrganizationUnitKind.CHIEF_SUPERVISION).map(OrganizationUnit::getHead).orElse(null);
         UUID departmentId = nearest(team, OrganizationUnitKind.DEPARTMENT).map(OrganizationUnit::getId).orElse(null);
-        return new ResourcesEvents.TeamView(team, team.getHead(), members, supervisor, chiefSupervisor, departmentId);
+        return new ResourcesEvents.TeamView(team, team.getHead(), members, supervisor, chiefSupervisor, departmentId,
+                teamVehicleRepository.findByTeam(team.getId()));
     }
 
     /**
@@ -186,6 +190,21 @@ class OrganizationLookups {
     }
 
     /**
+     * Bloquea las filas de esos vehiculos en orden de id, <b>despues</b> de las unidades y de las personas, y
+     * las relee, antes de comprobar si son de otro equipo activo: «un vehiculo es de un solo equipo activo» se
+     * comprueba entre dos equipos, asi que la fila que lo serializa es la del vehiculo (la misma que bloquea
+     * quien lo retira). Un id que no existe no falla aqui: lo dice despues {@link #vehicle} con su 404.
+     */
+    void lockVehicles(Collection<UUID> vehicleIds) {
+        Set<UUID> ids = new LinkedHashSet<>();
+        vehicleIds.stream().filter(Objects::nonNull).forEach(ids::add);
+        if (ids.isEmpty()) {
+            return;
+        }
+        vehicleRepository.lockAllInIdOrder(ids).forEach(entityManager::refresh);
+    }
+
+    /**
      * Publica el evento de cada equipo con su vista de ahora. Vacia antes el contexto de persistencia,
      * para que la version y los linemen que viajan sean los que se van a confirmar.
      */
@@ -207,6 +226,12 @@ class OrganizationLookups {
             DomainEvent event = ResourcesEvents.team(teamView(team), eventName, republished);
             events.publish(event);
         }
+    }
+
+    /** Lo que sale de una persona en el evento de su equipo: si cambia, sus equipos se republican. */
+    static String teamFacing(Person person) {
+        return String.join("|", person.fullName(), Objects.toString(person.getUsername(), ""),
+                Objects.toString(person.getKeycloakUserId(), ""), person.getCategory().name(), person.getCode());
     }
 
     /** Un {@code team.updated} de cada equipo activo de la lista (uno inactivo ya conto su baja). */

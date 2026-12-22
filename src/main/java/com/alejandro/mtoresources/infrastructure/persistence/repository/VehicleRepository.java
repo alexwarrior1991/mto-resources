@@ -51,9 +51,18 @@ public interface VehicleRepository extends JpaRepository<Vehicle, UUID>, JpaSpec
     @Query("select v from Vehicle v where v.id = :id")
     Optional<Vehicle> findByIdForUpdate(@Param("id") UUID id);
 
-    /** Los vehiculos por defecto de equipos activos: un vehiculo asi no se retira sin cambiarlo antes. */
-    @Query("select u.code from OrganizationUnit u where u.defaultVehicle.id = :vehicleId and u.active = true order by u.code")
-    List<String> findActiveTeamsUsingAsDefault(@Param("vehicleId") UUID vehicleId);
+    /**
+     * Los equipos activos que trabajan con ese vehiculo, sea o no su principal: un vehiculo asi no se retira
+     * sin quitarselo antes al equipo. Con la fila del vehiculo bloqueada, que es la que bloquea tambien quien
+     * se lo da a un equipo.
+     */
+    @Query("""
+            select distinct u.code from OrganizationUnit u
+            where u.active = true and (u.defaultVehicle.id = :vehicleId
+                or exists (select 1 from TeamVehicle tv where tv.team = u and tv.vehicle.id = :vehicleId))
+            order by u.code
+            """)
+    List<String> findActiveTeamsUsing(@Param("vehicleId") UUID vehicleId);
 
     /** Bloqueados en orden de id, antes de republicar su evento: el orden de las marcas de agua es el de los commits. */
     @Lock(LockModeType.PESSIMISTIC_WRITE)

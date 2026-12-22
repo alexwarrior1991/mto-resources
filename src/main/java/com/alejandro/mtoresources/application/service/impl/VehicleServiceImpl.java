@@ -184,15 +184,15 @@ class VehicleServiceImpl implements VehicleService {
         return auditService.findRevisions(Vehicle.class, id, vehicle -> responses.vehicle(vehicle, null), pageable);
     }
 
-    /** El vehiculo por defecto de un equipo activo no se retira sin darle antes otro al equipo. */
+    /** Un vehiculo de un equipo activo, sea o no su principal, no se retira sin quitarselo antes al equipo. */
     private void retire(Vehicle vehicle) {
         if (!Boolean.TRUE.equals(vehicle.getActive())) {
             return;
         }
-        List<String> teams = repository.findActiveTeamsUsingAsDefault(vehicle.getId());
+        List<String> teams = repository.findActiveTeamsUsing(vehicle.getId());
         if (!teams.isEmpty()) {
-            throw new FleetRuleException("Vehicle " + vehicle.getCode() + " is the default vehicle of team " + String.join(", ", teams)
-                    + ": give the team another one first");
+            throw new FleetRuleException("Vehicle " + vehicle.getCode() + " is a vehicle of team " + String.join(", ", teams)
+                    + ": take it out of the team (or give the team another one) first");
         }
         boolean wasAvailable = vehicle.isAvailable();
         vehicle.setActive(false);

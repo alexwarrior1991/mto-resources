@@ -13,7 +13,8 @@ import java.util.List;
  * {"generatedAt": "2026-10-19T07:00:00Z", "peopleChecked": 42, "usersWithPosition": 39,
  *  "wrongProfile": [{"personCode": "PER-000007", "username": "equipo.jefe", "category": "TEAM_LEADER",
  *                    "expectedProfile": "mto-position-team-leader", "profiles": ["mto-position-worker"], …}],
- *  "severalProfiles": [], "withoutProfile": [], "withoutRecord": [{"username": "old.user", "profiles": [...], …}]}
+ *  "severalProfiles": [], "withoutProfile": [], "withoutRecord": [{"username": "old.user", "profiles": [...], …}],
+ *  "withoutActiveUser": [{"personCode": "PER-000012", "username": "se.fue", "reason": "USER_NOT_FOUND", …}]}
  * }</pre>
  *
  * @param peopleChecked     las personas activas con usuario
@@ -22,6 +23,9 @@ import java.util.List;
  * @param severalProfiles   con mas de uno
  * @param withoutProfile    activas, con usuario y sin el perfil de su categoria (ni otro)
  * @param withoutRecord     usuarios con perfil de puesto sin ficha activa aqui
+ * @param withoutActiveUser personas activas cuyo usuario no existe en Keycloak o esta desactivado alli: lo
+ *                          que un evento perdido de {@code mto-users} (los publica sin outbox) dejo sin
+ *                          contar, y las fichas de antes de que el usuario se comprobara
  */
 public record PositionDiscrepancyReport(
         Instant generatedAt,
@@ -30,6 +34,7 @@ public record PositionDiscrepancyReport(
         List<PositionDiscrepancy> wrongProfile,
         List<PositionDiscrepancy> severalProfiles,
         List<PositionDiscrepancy> withoutProfile,
-        List<PositionDiscrepancy> withoutRecord
+        List<PositionDiscrepancy> withoutRecord,
+        List<UserDiscrepancy> withoutActiveUser
 ) {
 }

@@ -11,15 +11,17 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * Una unidad del organigrama. En un equipo trae ademas sus linemen, su supervisor y su jefe de
- * supervisores (los jefes de las unidades de arriba mas cercanas) y si esta completo.
+ * Una unidad del organigrama. En un equipo trae ademas sus linemen, sus vehiculos (por codigo; el
+ * principal es tambien {@code defaultVehicle}), su supervisor y su jefe de supervisores (los jefes de las
+ * unidades de arriba mas cercanas) y si esta completo.
  *
  * <p>Ejemplo, {@code GET /units/{id}} de un equipo:</p>
  * <pre>{@code
  * {"id": "…", "code": "A", "name": "Team A", "kind": "TEAM", "discipline": "MAINTENANCE",
  *  "head": {"code": "PER-000003", "fullName": "Yossi Cohen", "category": "TEAM_LEADER", …},
  *  "members": [{"person": {…}, "joinedOn": "2026-10-01"}, …], "linemen": 4, "complete": true,
- *  "supervisor": {…}, "executionPackageIds": [4, 5, 6], "defaultVehicle": {"code": "DR-02", …}, "version": 1, …}
+ *  "supervisor": {…}, "executionPackageIds": [4, 5, 6], "defaultVehicle": {"code": "DR-02", …},
+ *  "vehicles": [{"id": "…", "code": "DR-02", "name": "Dresina 2", "main": true}], "version": 1, …}
  * }</pre>
  */
 public record OrganizationUnitResponse(
@@ -32,6 +34,7 @@ public record OrganizationUnitResponse(
         PersonSummary head,
         Set<Long> executionPackageIds,
         VehicleSummary defaultVehicle,
+        List<TeamVehicleSummary> vehicles,
         List<TeamMemberResponse> members,
         Integer linemen,
         Boolean complete,
